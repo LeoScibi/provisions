@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=60">
+<link rel="stylesheet" href="css/style.css?v=61">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -46,12 +46,12 @@
 </main>
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=19"></script>
+<script src="js/shell.js?v=20"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/lists-data.js?v=8"></script>
+<script src="js/lists-data.js?v=9"></script>
 <script>
   // Picking list: product by product rather than order by order, so each
   // product (and each lot of it) is fetched from the shelf once for every
@@ -187,11 +187,8 @@
   document.getElementById('pickedBtn').addEventListener('click', async () => {
     const orders = pickable(weekOrders().inWeek);
     if (!orders.length) return;
-    if (!confirm(`Mark these as picked?\n\n${orders.map(o => `${o.ID} · ${o.CUSTOMER}`).join('\n')}`)) return;
     try {
-      const n = await setOrderStatuses(getStoredConfig().spreadsheetId, orders, statusAfterPick);
-      showToast(`${n} order(s) marked picked.`, 'ok');
-      render();
+      await setStatusesWithUndo(getStoredConfig().spreadsheetId, orders, statusAfterPick, 'marked picked', render);
     } catch (err) {
       setStatus('Error saving: ' + err.message, 'error');
     }

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=60">
+<link rel="stylesheet" href="css/style.css?v=61">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -44,7 +44,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=19"></script>
+<script src="js/shell.js?v=20"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/dialog-guard.js?v=1"></script>
 <script src="js/product-ui.js?v=5"></script>
@@ -54,6 +54,7 @@
   let weekOffset = 0;
   // One delivery day (?day=YYYY-MM-DD from Today / the pipeline, or a chip), or '' for the week.
   let dayFilter = (() => { const d = new URLSearchParams(location.search).get('day'); return /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : ''; })();
+  let cutDayAuto = !dayFilter;
   let data = null;          // everything read from the sheet
   let tabIds = null;        // tab name -> sheetId, for the batched saves
   const drafts = {};        // piece key -> weight typed but not saved, kept across re-renders
@@ -243,6 +244,12 @@
       if (source) days[o['DELIVERY DATE']] = (days[o['DELIVERY DATE']] || 0) + linePieces(l, source).count;
     }));
     const dates = Object.keys(days).sort();
+    // No ?day: open on the first day from today with cheese to cut.
+    if (cutDayAuto) {
+      cutDayAuto = false;
+      const t = new Date(), today = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+      dayFilter = dates.find(d => d >= today) || '';
+    }
     if (dayFilter && !days[dayFilter]) dayFilter = '';
     const box = document.getElementById('dayChips');
     if (dates.length < 2 && !dayFilter) { box.innerHTML = ''; return; }
@@ -754,6 +761,7 @@
   function shiftWeek(delta) {
     weekOffset = delta === 0 ? 0 : weekOffset + delta;
     dayFilter = '';
+    cutDayAuto = false;
     renderWeekLabel();
     if (data) render();
   }
@@ -761,6 +769,7 @@
     const chip = e.target.closest('[data-day]');
     if (!chip || !data) return;
     dayFilter = chip.dataset.day;
+    cutDayAuto = false;
     render();
   });
   if (dayFilter) {

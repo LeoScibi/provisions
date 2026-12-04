@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=60">
+<link rel="stylesheet" href="css/style.css?v=61">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -47,7 +47,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=19"></script>
+<script src="js/shell.js?v=20"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/stock-calc.js?v=5"></script>
 <script src="js/product-ui.js?v=5"></script>
@@ -57,7 +57,7 @@
 <script src="js/searchable-select.js?v=2"></script>
 <script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/receive.js?v=2"></script>
+<script src="js/receive.js?v=3"></script>
 <script>
   let token = null;
   let suppliers = [];
@@ -215,6 +215,7 @@
       poRowsData = toRowObjects(poRows);
       polRowsData = toRowObjects(polRows);
       deliveriesData = toRowObjects(deliveryRows).map(r => r.obj);
+      registerShelfLives(deliveriesData); // best-before prefill when receiving (js/receive.js)
       allocationsData = toRowObjects(allocationRows).map(r => r.obj);
       ordersData = toRowObjects(orderRows).map(r => r.obj);
       orderLinesData = toRowObjects(lineRows).map(r => r.obj);
@@ -676,7 +677,7 @@
   function renderReceiveForm(po, lines) {
     receiveLines = lines.map(l => ({
       lineId: l.obj.ID, rowNumber: l.rowNumber, code: l.obj['PRODUCT CODE'], name: productName(l.obj['PRODUCT CODE']),
-      unit: l.obj.UNIT || 'kg', isNew: false, lots: [{ qty: l.obj['QTY ORDERED'], lot: '', bbe: '' }]
+      unit: l.obj.UNIT || 'kg', isNew: false, lots: [{ qty: l.obj['QTY ORDERED'], lot: '', bbe: suggestedBbe(l.obj['PRODUCT CODE']) }]
     }));
     const initialSnapshot = JSON.stringify(receiveLines);
     dirtyCheck = () => JSON.stringify(receiveLines) !== initialSnapshot;
@@ -704,7 +705,7 @@
         </div>
         <div class="recv-scroll">
           <table class="form" id="po_receiveTable">
-            <thead><tr><th>Product</th><th class="num">Qty</th><th>Unit</th><th>Lot number</th><th>Best before</th><th></th></tr></thead>
+            <thead><tr><th>Product</th><th class="num">Qty</th><th>Unit</th><th>Lot number</th><th title="Prefilled from each product's usual shelf life">Best before <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0;">· prefilled, check the label</span></th><th></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -735,7 +736,7 @@
       const addLotBtn = e.target.closest('[data-recv-addlot]');
       if (addLotBtn) {
         const li = parseInt(addLotBtn.dataset.recvAddlot, 10);
-        receiveLines[li].lots.push({ qty: '', lot: '', bbe: '' });
+        receiveLines[li].lots.push({ qty: '', lot: '', bbe: suggestedBbe(receiveLines[li].code) });
         renderReceiveRows();
         return;
       }
@@ -755,7 +756,7 @@
         const line = receiveLines[parseInt(undoBtn.dataset.recvUndo, 10)];
         const orig = lines.find(l => l.obj.ID === line.lineId);
         line.missing = false;
-        line.lots = [{ qty: orig ? orig.obj['QTY ORDERED'] : '', lot: '', bbe: '' }];
+        line.lots = [{ qty: orig ? orig.obj['QTY ORDERED'] : '', lot: '', bbe: suggestedBbe(line.code) }];
         renderReceiveRows();
         return;
       }
@@ -776,7 +777,7 @@
         const sel = form.querySelector('#po_recvAddProduct');
         const code = sel.value;
         if (!code) { setDlgStatus('Pick a product first.', 'error'); return; }
-        receiveLines.push({ lineId: null, rowNumber: null, code, name: productName(code), unit: 'kg', isNew: true, lots: [{ qty: '', lot: '', bbe: '' }] });
+        receiveLines.push({ lineId: null, rowNumber: null, code, name: productName(code), unit: 'kg', isNew: true, lots: [{ qty: '', lot: '', bbe: suggestedBbe(code) }] });
         sel.value = '';
         sel.querySelector(`option[value="${CSS.escape(code)}"]`)?.remove();
         setDlgStatus('');

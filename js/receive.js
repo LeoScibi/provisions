@@ -199,3 +199,30 @@ function reorderHref(supplier, poId, shortfalls) {
   const q = new URLSearchParams({ reorder: supplier, from: poId, lines: shortfalls.map(x => `${x.code}:${x.qty}:${x.unit}`).join(',') });
   return `purchase-orders.html?${q}`;
 }
+
+// ---- usual shelf life, for prefilling best-before at goods in ----
+// Learned from past deliveries: per product, the median days from DATE
+// RECEIVED to BEST BEFORE DATE. registerShelfLives(deliveryObjs) once loaded;
+// suggestedBbe(code) is today + that, or '' when the product has no history.
+let SHELF_DAYS = {};
+function registerShelfLives(deliveries) {
+  const byCode = {};
+  deliveries.forEach(d => {
+    const r = (d['DATE RECEIVED'] || '').slice(0, 10), b = (d['BEST BEFORE DATE'] || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(r) || !/^\d{4}-\d{2}-\d{2}$/.test(b) || !d.SUPPLIER) return; // manual adjustments don't count
+    const days = Math.round((new Date(b + 'T00:00:00') - new Date(r + 'T00:00:00')) / 86400000);
+    if (days > 0 && days < 1000) (byCode[d['PRODUCT CODE']] = byCode[d['PRODUCT CODE']] || []).push(days);
+  });
+  SHELF_DAYS = Object.fromEntries(Object.entries(byCode).map(([code, list]) => {
+    list.sort((a, b) => a - b);
+    return [code, list[Math.floor(list.length / 2)]];
+  }));
+}
+function shelfDays(code) { return SHELF_DAYS[code] || 0; }
+function suggestedBbe(code) {
+  const n = shelfDays(code);
+  if (!n) return '';
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}

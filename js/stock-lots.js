@@ -225,11 +225,17 @@ function openLotDiscount(b, productName) {
 
 async function endLotDiscount(id, btn) {
   const row = stockLots.discountRows.find(r => r.obj.ID === id);
-  if (!row || !confirm(`End the ${row.obj['DISCOUNT %']}% discount on lot ${row.obj['BATCH/LOT NUMBER']}? Orders delivered from today won't get it; ones already out keep it.`)) return;
+  if (!row) return;
   btn.disabled = true;
   try {
-    await sheetsUpdateRange(getStoredConfig().spreadsheetId, `LotDiscounts!H${row.rowNumber}:I${row.rowNumber}`, [[localStamp(), currentUserLabel()]]);
-    showToast(`Ended the discount on lot ${row.obj['BATCH/LOT NUMBER']}`);
+    const range = `LotDiscounts!H${row.rowNumber}:I${row.rowNumber}`;
+    await sheetsUpdateRange(getStoredConfig().spreadsheetId, range, [[localStamp(), currentUserLabel()]]);
+    showToast(`Ended the ${row.obj['DISCOUNT %']}% discount on lot ${row.obj['BATCH/LOT NUMBER']}`, 'ok', {
+      undo: async () => {
+        await sheetsUpdateRange(getStoredConfig().spreadsheetId, range, [['', '']]);
+        stockLotsChanged();
+      }
+    });
     stockLotsChanged();
   } catch (err) {
     btn.disabled = false;

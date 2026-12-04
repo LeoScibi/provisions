@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=60">
+<link rel="stylesheet" href="css/style.css?v=61">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -29,12 +29,12 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=19"></script>
+<script src="js/shell.js?v=20"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/supplier-products.js?v=1"></script>
 <script src="js/cuts.js?v=2"></script>
-<script src="js/receive.js?v=2"></script>
+<script src="js/receive.js?v=3"></script>
 <script>
   // Checking a delivery in, on a phone, in the fridge: one card per line, each
   // ticked off in turn, then one confirm that records the lot. The signal in
@@ -103,6 +103,9 @@
         loadRequiredTab(cfg.spreadsheetId, 'Orders'),
         loadSupplierProducts(cfg.spreadsheetId)
       ]);
+      // Past deliveries teach each product's usual shelf life (js/receive.js),
+      // so best-before comes prefilled and only needs checking.
+      registerShelfLives(toObjects(await sheetsGet(cfg.spreadsheetId, 'Deliveries!A:Z', token).catch(() => [])));
       const products = toObjects(productRows);
       registerProducts(products);
       registerProductGroups(await groupsP);
@@ -146,7 +149,7 @@
     return data.lines.filter(l => l['PO ID'] === poId).map(l => ({
       lineId: l.ID, code: l['PRODUCT CODE'], unit: l.UNIT || 'kg', ordered: parseQty(l['QTY ORDERED']),
       isNew: false, checked: false, missing: false,
-      lots: [{ qty: l['QTY ORDERED'] || '', lot: '', bbe: '' }]
+      lots: [freshLot(l['PRODUCT CODE'], l['QTY ORDERED'] || '')]
     }));
   }
 
@@ -257,8 +260,16 @@
       .reduce((s, a) => s + (parseFloat(a.obj['QTY ALLOCATED']) || 0), 0) : 0;
   }
 
-  function bbeNote(bbe) {
+  // A new lot, best-before prefilled from the product's usual shelf life
+  // (bbeGuess until someone touches the date).
+  function freshLot(code, qty) {
+    const bbe = suggestedBbe(code);
+    return { qty, lot: '', bbe, bbeGuess: !!bbe };
+  }
+
+  function bbeNote(bbe, lot, code) {
     if (!bbe) return '';
+    if (lot && lot.bbeGuess) return `Usual shelf life, ${shelfDays(code)} days. Check it against the label.`;
     const left = daysFromToday(bbe);
     if (left < 0) return 'This best-before date has already passed.';
     if (left < SHORT_DATED_DAYS) return `Short-dated: only ${left} day${left === 1 ? '' : 's'} left.`;
@@ -271,7 +282,7 @@
   }
 
   function lotHtml(line, li, lot, lj) {
-    const note = bbeNote(lot.bbe);
+    const note = bbeNote(lot.bbe, lot, line.code);
     return `
       <div class="gi-lot" data-lj="${lj}">
         ${line.lots.length > 1 ? `<div class="gi-lot-h">Lot ${lj + 1}<button type="button" class="btn ghost sm" data-remove-lot="${li}:${lj}">Remove</button></div>` : ''}
@@ -386,7 +397,7 @@
         </tr>`;
     }
     return line.lots.map((lot, lj) => {
-      const note = bbeNote(lot.bbe);
+      const note = bbeNote(lot.bbe, lot, line.code);
       return `
         <tr${lj === 0 ? ` data-line="${li}"` : ''} class="${lj === 0 ? 'gi-first' : 'gi-more'}">
           <td>${lj === 0 ? product : `<span class="muted gi-lotn">Lot ${lj + 1}</span>`}</td>
@@ -613,7 +624,7 @@
     if (edit) {
       const li = parseInt(edit.dataset.edit, 10);
       const line = session.lines[li];
-      if (line.missing) { line.missing = false; line.lots = [{ qty: line.ordered || '', lot: '', bbe: '' }]; }
+      if (line.missing) { line.missing = false; line.lots = [freshLot(line.code, line.ordered || '')]; }
       line.checked = false;
       session.open = li;
       saveDraft();
@@ -626,7 +637,7 @@
     const addLot = t.closest('[data-add-lot]');
     if (addLot) {
       const line = session.lines[parseInt(addLot.dataset.addLot, 10)];
-      line.lots.push({ qty: '', lot: '', bbe: '' });
+      line.lots.push(freshLot(line.code, ''));
       saveDraft();
       render();
       return;
@@ -674,6 +685,7 @@
     session.lines[li].lots[lj][f] = e.target.value;
     showWarn(li, '');
     if (f === 'bbe') {
+      session.lines[li].lots[lj].bbeGuess = false;
       const note = out.querySelector(`[data-bbe-note="${li}:${lj}"]`);
       const msg = bbeNote(e.target.value);
       note.textContent = msg;
@@ -688,7 +700,7 @@
     const code = e.target.value, p = productOf(code);
     session.lines.push({
       lineId: null, code, unit: p['Pricing basis'] === 'Per kg' ? 'kg' : 'pc', ordered: 0,
-      isNew: true, checked: false, missing: false, lots: [{ qty: '', lot: '', bbe: '' }]
+      isNew: true, checked: false, missing: false, lots: [freshLot(code, '')]
     });
     session.open = session.lines.length - 1;
     saveDraft();

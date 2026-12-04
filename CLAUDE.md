@@ -36,6 +36,12 @@ models, sheet schemas, or conventions between the two.
   `purchase-orders.html?open=ID` loads that page's dialog over the current
   page in an `?embed=1` iframe instead of navigating (set
   `window.onRecordDialogClosed` to refresh the page afterwards).
+  `showToast(msg, 'ok', { undo })` adds an Undo button: prefer doing a
+  reversible action straight away with Undo over a `confirm()` box (removing
+  an allocation, line or order re-adds the deleted rows on Undo —
+  `restoreRows()` in `orders.html`; status changes from lists use
+  `setStatusesWithUndo()` in `js/lists-data.js`). Keep `confirm()` for what
+  can't be undone (cancel a PO, apply a stock take, delete test data).
 - **Every Google API call goes through `googleFetch` (`js/sheets.js`)**, never
   a bare `fetch`. It sends the freshest stored token and, when the session
   has expired (no token or a 401), waits for the Reconnect banner in
@@ -77,11 +83,19 @@ models, sheet schemas, or conventions between the two.
   a box count and no `packBlocker()`. Today's phone tiles and the pipeline
   link here; picking.html / lists.html stay the printed lists.
 
+- **Pipeline cards carry their next action** (`nextAction()` in
+  `orders.html`): Allocate (done on the card, as "Allocate all"), or "Fix
+  short lines" when nothing more can be taken; Pick / Weigh / Pack link to
+  that order on `pick-pack.html` or the cutting screen; Dispatch is done on
+  the card with Undo.
+
 - **Warehouse lists share `js/lists-data.js`:** `pick-pack.html`, `cutting-list.html`,
   `picking.html`, `lists.html` (Packing) and `day-sheet.html` all load through
   `loadListsData()` into the global `data`, and use its week/day picker
   (`initWeekPicker`, `weekOrders`, `dayFilter`) and per-order helpers
-  (`packLines`, `packingGroups`, `packingOrder`). Packing order everywhere is
+  (`packLines`, `packingGroups`, `packingOrder`). Without `?day=` they open
+  on the current run (`currentRunDay()`: first day from today with orders
+  still to send), with "Whole week" one tap away; `cutting.html` does the same. Packing order everywhere is
   Out of London, then London by delivery date and DROP ORDER, then no zone;
   drop numbers count within one delivery date's run.
 
@@ -234,10 +248,11 @@ models, sheet schemas, or conventions between the two.
   another day adds "Requested delivery: …" to the notes. Its button row shows a
   live total ex VAT (`renderOrderTotal()`): each line at `unitPrice()` for the
   customer and delivery date, less `orderDiscount()`, with a bar filling
-  towards the next order-discount threshold ("£181 more for 5% off"). A product's **+** (in search, or −/+ on its order line)
+  towards the next order-discount threshold ("£181 more for 5% off"). Clicking a product in search (or its **+**, or −/+ on its order line)
   changes the quantity by one piece/case without a pop-up (`bumpDraft()`); each
   line shows where its stock comes from as chips — green *In stock* (a lot),
-  blue *Arriving* (a PO reservation), red *Short*. Clicking a product or line
+  blue *Arriving* (a PO reservation), red *Short* — as does the order view's
+  "Where it comes from" column. A product's **Lots** button, or clicking a line,
   opens the lot pop-up (`openLotPicker()`): quantity first, then two tiles (in
   stock now / arriving before the delivery date) and the FEFO plan in words; the
   lot tables (`lotTablesHtml()`, shared with the order view's Allocate pop-up)
@@ -343,7 +358,14 @@ models, sheet schemas, or conventions between the two.
   `"0"`, never left blank. `SYSTEM QTY` is physical stock (`computeStockPosition`'s
   `inStock`: allocated-but-undispatched stock is still on the shelf) and is
   re-written when each line is counted, so "Apply corrections" adjusts by the
-  count against stock at that moment — movements since are kept.
+  count against stock at that moment — movements since are kept. A take
+  covers one Storage area, the 25 products counted longest ago (by
+  StockTakeLines `COUNTED AT`), or everything — its scope goes in NOTES — and
+  can be abandoned (STATUS `Abandoned`, no stock changed).
+- **Best-before at goods in is prefilled** from each product's usual shelf
+  life: the median days from DATE RECEIVED to BEST BEFORE over its past
+  supplier deliveries (`registerShelfLives()` / `suggestedBbe()` in
+  `js/receive.js`), flagged on `receiving.html` until someone touches it.
 
 **Important convention:** when adding a column to an existing tab, always
 append it to the END of that tab's `headers` array in `setup.html` — never

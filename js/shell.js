@@ -231,7 +231,9 @@
     if (el.parentElement !== home) home.append(el);
   }
   let toastBox;
-  function showToast(message, type = 'ok') {
+  // showToast(msg, 'ok', { undo }) adds an Undo button and stays up longer:
+  // for actions done straight away instead of asking "Are you sure?" first.
+  function showToast(message, type = 'ok', opts = {}) {
     if (!toastBox) {
       toastBox = document.createElement('div');
       toastBox.className = 'toasts';
@@ -242,8 +244,21 @@
     el.className = `toast-msg ${type}`;
     el.setAttribute('role', type === 'error' ? 'alert' : 'status');
     el.textContent = message;
+    const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 250); };
+    if (opts.undo) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'toast-undo';
+      b.textContent = 'Undo';
+      b.addEventListener('click', async () => {
+        b.disabled = true;
+        close();
+        try { await opts.undo(); } catch (err) { showToast('Couldn’t undo: ' + err.message, 'error'); }
+      }, { once: true });
+      el.append(b);
+    }
     toastBox.append(el);
-    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 250); }, type === 'error' ? 8000 : 3500);
+    setTimeout(close, type === 'error' ? 8000 : opts.undo ? 8000 : 3500);
   }
   window.showToast = showToast;
 

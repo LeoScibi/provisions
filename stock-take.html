@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=60">
+<link rel="stylesheet" href="css/style.css?v=61">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -49,8 +49,12 @@
   <div id="startCard" class="no-print" style="display:none;">
     <div class="panel">
       <div class="panel-b">
-        <button type="button" class="btn" id="startBtn">+ Start new stock take</button>
-        <span class="mono" style="font-size:12px; color:var(--steel); margin-left:10px;">Snapshots every active product's system quantity, then walks you through counting each one.</span>
+        <div class="st-start">
+          <label class="field" style="margin:0;"><span class="muted" style="font-size:12.5px;">What to count</span>
+            <select id="scopeSelect"></select></label>
+          <button type="button" class="btn" id="startBtn">+ Start stock take</button>
+        </div>
+        <p class="mono" style="font-size:12px; color:var(--steel); margin:10px 0 0;">Small, frequent counts get finished: one storage area at a time, or the products counted longest ago. Each snapshots the system quantity, then walks you through counting.</p>
       </div>
     </div>
     <div id="historyWrap"></div>
@@ -83,7 +87,8 @@
         <button type="button" class="btn add-btn sm" id="rapidBtn" style="margin:0;">Next uncounted item</button>
         <button type="button" class="btn ghost sm" id="printBtn" style="margin:0;">Print</button>
         <button type="button" class="btn ghost sm" id="reloadBtn" style="margin:0;">Reload</button>
-        <button type="button" class="btn danger sm" id="completeBtn" style="margin:0; margin-left:auto;">Apply corrections &amp; complete</button>
+        <button type="button" class="btn ghost sm" id="abandonBtn" style="margin:0; margin-left:auto;" title="Close it without changing any stock">Abandon</button>
+        <button type="button" class="btn danger sm" id="completeBtn" style="margin:0;">Apply corrections &amp; complete</button>
       </div>
       <div class="row" id="progressStats" style="margin-bottom:10px;"></div>
       <div class="bar" style="margin-bottom:16px;" id="progressBarWrap"><i id="progressBar" style="width:0%;"></i></div>
@@ -130,7 +135,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=19"></script>
+<script src="js/shell.js?v=20"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/stock-calc.js?v=5"></script>
@@ -245,6 +250,7 @@
         stockTake = null;
         document.getElementById('activeCard').style.display = 'none';
         document.getElementById('startCard').style.display = 'block';
+        renderScopes();
         renderHistory(stockTakes.filter(r => r.obj.STATUS !== 'In Progress'));
         setStatus('');
       }
@@ -383,21 +389,53 @@
 
   // ---- start a new stock take ----
 
+  // What a take can cover: everything, one Storage area (Products.Storage),
+  // or a rotating handful — the products whose last count (StockTakeLines
+  // COUNTED AT) is oldest, never-counted first.
+  const ROTATE_N = 25;
+  const activeOnly = () => products.filter(p => (p.Active || '').toUpperCase() === 'YES');
+  function renderScopes() {
+    const areas = [...new Set(activeOnly().map(p => (p.Storage || '').trim()).filter(Boolean))].sort();
+    const n = area => activeOnly().filter(p => (p.Storage || '').trim() === area).length;
+    document.getElementById('scopeSelect').innerHTML = [
+      `<option value="rotate">${ROTATE_N} counted longest ago</option>`,
+      ...areas.map(a => `<option value="area:${escapeHtml(a)}">${escapeHtml(a)} · ${n(a)} products</option>`),
+      `<option value="all">Everything · ${activeOnly().length} products</option>`
+    ].join('');
+  }
+  async function scopeProducts(cfg, scope) {
+    const active = activeOnly();
+    if (scope === 'all') return { list: active, label: 'Everything' };
+    if (scope.startsWith('area:')) {
+      const area = scope.slice(5);
+      return { list: active.filter(p => (p.Storage || '').trim() === area), label: area };
+    }
+    const lines = toObjects(await sheetsGet(cfg.spreadsheetId, 'StockTakeLines!A:Z', token));
+    const last = {};
+    lines.forEach(l => {
+      const at = (l['COUNTED AT'] || '').slice(0, 10);
+      if (at && (!last[l['PRODUCT CODE']] || at > last[l['PRODUCT CODE']])) last[l['PRODUCT CODE']] = at;
+    });
+    const list = [...active].sort((a, b) => (last[a['Product code']] || '').localeCompare(last[b['Product code']] || '')
+      || a['Product code'].localeCompare(b['Product code'])).slice(0, ROTATE_N);
+    return { list, label: `${ROTATE_N} counted longest ago` };
+  }
+
   async function startStockTake() {
     const cfg = await ensureAuth();
     if (!cfg) return;
-    if (!confirm('Start a new stock take? This snapshots current system quantities for every active product.')) return;
+    const scope = document.getElementById('scopeSelect').value || 'all';
     setStatus('Computing current stock levels...');
     try {
       await loadPhysicalStock(cfg);
       const onHand = physical;
 
-      const activeProducts = products.filter(p => (p.Active || '').toUpperCase() === 'YES');
-      if (!activeProducts.length) { setStatus('No active products to count — check Products first.', 'error'); return; }
+      const { list: activeProducts, label } = await scopeProducts(cfg, scope);
+      if (!activeProducts.length) { setStatus('No active products to count there — check Products first.', 'error'); return; }
 
       const existingST = await sheetsGet(cfg.spreadsheetId, 'StockTakes!A:A', token);
       const stId = nextId(existingST.length ? existingST : [['ID']], 'ST');
-      await sheetsAppend(cfg.spreadsheetId, 'StockTakes!A:D', [stId, todayIso(), 'In Progress', ''], token);
+      await sheetsAppend(cfg.spreadsheetId, 'StockTakes!A:D', [stId, todayIso(), 'In Progress', label], token);
 
       const existingSTL = await sheetsGet(cfg.spreadsheetId, 'StockTakeLines!A:A', token);
       let base = existingSTL.length ? existingSTL : [['ID']];
@@ -415,6 +453,22 @@
     } catch (err) {
       setStatus('Error starting stock take: ' + err.message, 'error');
     }
+  }
+
+  // Close the take without touching stock; Undo reopens it.
+  async function abandonStockTake() {
+    const cfg = await ensureAuth();
+    if (!cfg || !stockTake) return;
+    const { rowNumber, obj } = stockTake;
+    const range = `StockTakes!C${rowNumber}:C${rowNumber}`;
+    await sheetsUpdateRange(cfg.spreadsheetId, range, [['Abandoned']], token, 'USER_ENTERED');
+    showToast(`${obj.ID} abandoned · no stock changed`, 'ok', {
+      undo: async () => {
+        await sheetsUpdateRange(cfg.spreadsheetId, range, [['In Progress']], token, 'USER_ENTERED');
+        loadAll();
+      }
+    });
+    loadAll();
   }
 
   async function completeStockTake() {
@@ -738,6 +792,7 @@
   // ---- wiring ----
 
   document.getElementById('startBtn').addEventListener('click', startStockTake);
+  document.getElementById('abandonBtn').addEventListener('click', () => abandonStockTake().catch(err => setStatus('Error: ' + err.message, 'error')));
   document.getElementById('completeBtn').addEventListener('click', completeStockTake);
   document.getElementById('reloadBtn').addEventListener('click', loadAll);
   document.getElementById('printBtn').addEventListener('click', () => { renderPrintSheet(); window.print(); });

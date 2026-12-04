@@ -162,6 +162,17 @@ function fmtDateLong(iso) {
 
 let weekOffset = 0;
 let dayFilter = '';
+// No ?day: open on the current run (see currentRunDay) the first time the
+// week's orders are read; the week is one tap away ("Whole week").
+let dayAuto = true;
+
+// The delivery day everyone's working on: the first day from today with
+// orders still to send, among `orders`; '' if none.
+function currentRunDay(orders) {
+  const today = isoDate(new Date());
+  return orders.filter(o => o.STATUS !== 'Dispatched' && o['DELIVERY DATE'] >= today)
+    .map(o => o['DELIVERY DATE']).sort()[0] || '';
+}
 
 function initWeekPicker(onChange) {
   // ?day=YYYY-MM-DD (from the Today page or the Orders pipeline) opens on that
@@ -171,9 +182,11 @@ function initWeekPicker(onChange) {
     weekOffset = Math.round((mondayOf(new Date(qd + 'T00:00:00')) - mondayOf(new Date())) / (7 * 86400000));
     dayFilter = qd;
   }
+  if (qd) dayAuto = false;
   const shift = delta => {
     weekOffset = delta === 0 ? 0 : weekOffset + delta;
     dayFilter = '';
+    dayAuto = false;
     renderWeekLabel();
     if (data) onChange();
   };
@@ -185,6 +198,7 @@ function initWeekPicker(onChange) {
     const chip = e.target.closest('[data-day]');
     if (!chip) return;
     dayFilter = chip.dataset.day;
+    dayAuto = false;
     onChange();
   });
 }
@@ -216,6 +230,7 @@ function weekOrders() {
   const startIso = isoDate(start), endIso = isoDate(end);
   const open = openOrders();
   const week = open.filter(o => o['DELIVERY DATE'] >= startIso && o['DELIVERY DATE'] <= endIso);
+  if (dayAuto) { dayAuto = false; dayFilter = currentRunDay(week); }
   renderDayChips(week);
   return {
     inWeek: dayFilter ? week.filter(o => o['DELIVERY DATE'] === dayFilter) : week,
@@ -362,6 +377,23 @@ async function setOrderStatuses(spreadsheetId, orders, statusOf) {
     changes.map(x => ({ range: `Orders!${colLetter(col + 1)}${x.o.rowNumber}`, values: [[x.status]] })));
   changes.forEach(x => { x.o.STATUS = x.status; });
   return changes.length;
+}
+
+// setOrderStatuses() done straight away with an Undo on the toast that puts
+// each order back to the status it had. `done` re-renders the page.
+async function setStatusesWithUndo(spreadsheetId, orders, statusOf, verb, done) {
+  const before = new Map(orders.map(o => [o, o.STATUS || 'New']));
+  const n = await setOrderStatuses(spreadsheetId, orders, statusOf);
+  done();
+  if (!n) return 0;
+  showToast(`${n} order${n === 1 ? '' : 's'} ${verb}`, 'ok', {
+    undo: async () => {
+      await setOrderStatuses(spreadsheetId, orders, o => before.get(o));
+      done();
+      showToast('Undone');
+    }
+  });
+  return n;
 }
 
 // After picking: Cut if every weighed piece is already in, else Picked.
