@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -36,6 +36,7 @@
       <button type="button" class="btn ghost sm" id="printNotesBtn">Print delivery notes</button>
       <button type="button" class="btn ghost sm" id="printLabelsBtn">Print box labels</button>
       <button type="button" class="btn ghost sm" id="xeroBtn">Export to Xero</button>
+      <button type="button" class="btn sm" id="dispatchAllBtn" style="display:none;"></button>
       <label class="toggle-label">
         <input type="checkbox" id="showAllToggle" style="width:auto;"> Show dispatched orders too
       </label>
@@ -54,11 +55,11 @@
 <script src="js/shell.js?v=17"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=1"></script>
+<script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/pricing.js?v=8"></script>
 <script src="js/xero-export.js?v=8"></script>
-<script src="js/lists-data.js?v=6"></script>
+<script src="js/lists-data.js?v=7"></script>
 <script>
   // Packing: one slip per order in the order they're packed (Out of London,
   // then each day's London run in truck order), box counts, delivery notes,
@@ -98,6 +99,10 @@
   function renderLists() {
     const out = document.getElementById('listsOut');
     const { inWeek, undated } = weekOrders();
+    const packedCount = inWeek.filter(o => o.STATUS === 'Packed').length;
+    const dispatchAllBtn = document.getElementById('dispatchAllBtn');
+    dispatchAllBtn.style.display = packedCount > 1 ? '' : 'none';
+    dispatchAllBtn.textContent = `Mark ${packedCount} packed order(s) dispatched`;
 
     if (!inWeek.length) {
       out.innerHTML = listNotesHtml(inWeek, undated) + `<div class="empty" style="padding:24px;">No orders for delivery this week. Use the arrows to look at another week, or create one on the <a href="orders.html">Orders</a> page.</div>`;
@@ -140,7 +145,7 @@
     const lines = packLines(order);
     const lotsHtml = l => l.lots.map(x => x.awaiting
       ? `<span class="tag t-warn" title="Reserved on a purchase order not received yet">Awaiting ${escapeHtml(x.awaiting)}${x.due ? ' · ' + escapeHtml(fmtDateShort(x.due)) : ''}</span>`
-      : `<span class="code">${escapeHtml(x.lot)}</span>${x.bbe ? ` <span class="muted">BB ${escapeHtml(fmtDateShort(x.bbe))}</span>` : ''}${x.hold ? ' ' + lotHoldTag(x.hold) : ''}`).join('<br>');
+      : `<span class="code">${escapeHtml(x.lot)}</span>${x.bbe ? ` <span class="muted">BB ${escapeHtml(fmtBbe(x.bbe))}</span>` : ''}${x.hold ? ' ' + lotHoldTag(x.hold) : ''}`).join('<br>');
     const fromHtml = l => l.isCut ? `<span class="tag t-chill">Cut piece · fridge</span>${l.lots.length ? '<br>' + lotsHtml(l) : ''}`
       : l.lots.length ? lotsHtml(l) : '<span class="tag t-warn">Not allocated</span>';
     return `
@@ -150,7 +155,7 @@
           <h3>${escapeHtml(order.CUSTOMER)}</h3>
           <span class="code"><a href="orders.html?open=${encodeURIComponent(order.ID)}">${escapeHtml(order.ID)}</a></span>
           <span class="muted" style="font-size:12px;">${escapeHtml(fmtDateShort(order['DELIVERY DATE']))}</span>
-          ${order.STATUS === 'Dispatched' ? '<span class="tag t-ok">Dispatched</span>' : ''}
+          ${statusControlHtml(order)}
           <span class="slip-addr" title="${escapeHtml(cust['Delivery address'] || '')}">${escapeHtml(cust['Delivery address'] || 'No delivery address on file')}</span>
           <label class="slip-boxes no-print" title="Number of boxes — sets how many box labels print">Boxes
             <input type="number" min="0" step="1" inputmode="numeric" data-boxes="${escapeHtml(order.ID)}" value="${escapeHtml(order.BOXES || '')}" placeholder="–">
@@ -250,6 +255,43 @@
     }
   }
 
+  // ---- status: packed, then dispatched, from the slip ----
+
+  // Can this order be marked packed? Not while it's short, or while pieces
+  // still need weighing (the slip shows the weights).
+  function packBlocker(order) {
+    const lines = data.lines.filter(l => l['ORDER ID'] === order.ID);
+    if (order.STATUS === 'New' || packLines(order).some(l => l.short)) return 'Still short of stock';
+    if (!orderAllWeighed(lines, data.productByCode, l => (data.cutsOfLine[l.ID] || []).length)) return 'Cheese still to weigh';
+    return '';
+  }
+  function statusControlHtml(order) {
+    const st = order.STATUS || 'New';
+    if (st === 'Dispatched') return '<span class="tag t-ok">Dispatched</span>';
+    if (st === 'Packed') return `<span class="tag t-ok">Packed</span> <button type="button" class="btn sm no-print" data-status="Dispatched">Mark dispatched</button>`;
+    const blocker = packBlocker(order);
+    return `<span class="tag">${escapeHtml(st)}</span> <button type="button" class="btn ghost sm no-print" data-status="Packed"${blocker ? ` disabled title="${escapeHtml(blocker)}"` : ''}>Mark packed</button>`;
+  }
+  async function markStatus(orders, status) {
+    try {
+      const n = await setOrderStatuses(getStoredConfig().spreadsheetId, orders, () => status);
+      showToast(`${n} order(s) ${status.toLowerCase()}.`);
+      renderLists();
+    } catch (err) {
+      showToast('Couldn’t save the status: ' + err.message, 'error');
+    }
+  }
+  document.getElementById('listsOut').addEventListener('click', e => {
+    const btn = e.target.closest('[data-status]');
+    if (!btn) return;
+    const order = data.orders.find(o => o.ID === btn.closest('.slip')?.dataset.orderId);
+    if (order) markStatus([order], btn.dataset.status);
+  });
+  document.getElementById('dispatchAllBtn').addEventListener('click', () => {
+    const packed = weekOrders().inWeek.filter(o => o.STATUS === 'Packed');
+    if (packed.length && confirm(`Mark these as dispatched?\n\n${packed.map(o => `${o.ID} · ${o.CUSTOMER}`).join('\n')}`)) markStatus(packed, 'Dispatched');
+  });
+
   // ---- box count: typed by the packer once an order is packed ----
 
   async function saveBoxes(input) {
@@ -310,7 +352,7 @@
               <td>${escapeHtml(l.name)}${l.replaces ? `<div class="dn-replaces">Replaces ${escapeHtml(l.replaces)}</div>` : ''}</td>
               <td>${escapeHtml(l.code)}</td>
               <td class="num">${escapeHtml(qtyUnit(l.qty, l.unit))}${l.weighed ? `<br>${l.weighed.toFixed(2)} kg` : ''}</td>
-              <td>${l.isCut ? 'Cut to order' + (l.lots.length ? '<br>' : '') : ''}${l.lots.map(x => x.awaiting ? 'Awaiting delivery' : `${escapeHtml(x.lot)}${x.bbe ? ' · BB ' + escapeHtml(fmtDateShort(x.bbe)) : ''}`).join('<br>')}</td>
+              <td>${l.isCut ? 'Cut to order' + (l.lots.length ? '<br>' : '') : ''}${l.lots.map(x => x.awaiting ? 'Awaiting delivery' : `${escapeHtml(x.lot)}${x.bbe ? ' · BB ' + escapeHtml(fmtBbe(x.bbe)) : ''}`).join('<br>')}</td>
             </tr>`).join('')}</tbody></table>
           ${o.NOTES ? `<div class="dn-notes"><span class="dn-k">Notes</span> ${escapeHtml(o.NOTES)}</div>` : ''}
           <div class="dn-sign">

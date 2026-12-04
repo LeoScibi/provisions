@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -33,8 +33,8 @@
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/supplier-products.js?v=1"></script>
-<script src="js/cuts.js?v=1"></script>
-<script src="js/receive.js?v=1"></script>
+<script src="js/cuts.js?v=2"></script>
+<script src="js/receive.js?v=2"></script>
 <script>
   // Checking a delivery in, on a phone, in the fridge: one card per line, each
   // ticked off in turn, then one confirm that records the lot. The signal in
@@ -302,7 +302,7 @@
       return `
         <button type="button" class="panel gi-line gi-closed${line.checked ? ' done' : ''}" data-edit="${li}">
           ${head}
-          ${line.checked ? `<span class="gi-sum${line.missing ? ' neg' : ''}">${line.missing ? '' : '<span class="cp-tick" aria-hidden="true">✓</span> '}${lineSummary(line)}</span>` : ''}
+          ${line.checked ? `<span class="gi-sum${line.missing ? ' neg' : ''}">${line.missing ? '' : '<span class="cp-tick" aria-hidden="true">✓</span> '}${lineSummary(line)}${lineDiff(line) ? ` <span class="gi-diff">${escapeHtml(lineDiff(line))}</span>` : ''}</span>` : ''}
         </button>`;
     }
     return `
@@ -439,6 +439,14 @@
     return false;
   }
 
+  // "2 Pieces short" / "0.4 kg over" against what was ordered, or ''.
+  function lineDiff(l) {
+    if (l.isNew || l.missing) return '';
+    const got = l.lots.reduce((s, x) => s + parseQty(x.qty), 0);
+    return got < l.ordered - 0.0001 ? `${qtyUnit(Math.round((l.ordered - got) * 1000) / 1000, l.unit)} short`
+      : got > l.ordered + 0.0001 ? `${qtyUnit(Math.round((got - l.ordered) * 1000) / 1000, l.unit)} over` : '';
+  }
+
   // ---- review and confirm ----
 
   // The lines as receive.js wants them, quantities tidied.
@@ -454,9 +462,7 @@
     const poLineIds = new Set(data.lines.filter(l => l['PO ID'] === session.po.ID).map(l => l.ID));
     const plan = planReservations(data.allocs, data.orderLines, data.orders, poLineIds, receivedByLineOf(lines));
     const rows = session.lines.map(l => {
-      const got = l.missing ? 0 : l.lots.reduce((s, x) => s + parseQty(x.qty), 0);
-      const diff = l.isNew ? '' : got < l.ordered - 0.0001 ? `${qtyUnit(Math.round((l.ordered - got) * 1000) / 1000, l.unit)} short`
-        : got > l.ordered + 0.0001 ? `${qtyUnit(Math.round((got - l.ordered) * 1000) / 1000, l.unit)} over` : '';
+      const diff = lineDiff(l);
       return `
         <div class="gi-rev">
           <div class="cp-name">${escapeHtml(nameOf(l.code))}${l.isNew ? ' <span class="tag t-chill">Extra</span>' : ''}</div>
@@ -475,7 +481,7 @@
   }
 
   function doneHtml() {
-    const { poId, supplier, filled, short, already } = result;
+    const { poId, supplier, filled, short, already, shortfalls = [] } = result;
     return `
       <section class="panel gi-done">
         <div class="gi-done-tick" aria-hidden="true">✓</div>
@@ -485,6 +491,7 @@
       </section>
       <div class="gi-bar">
         ${already ? '' : `<a class="btn gi-next" href="checklists.html?list=goods-in&ref=${encodeURIComponent(poId)}">Do the Goods In checklist</a>`}
+        ${!already && shortfalls.length ? `<a class="btn ghost gi-next" href="${escapeHtml(reorderHref(supplier, poId, shortfalls))}">Re-order the ${shortfalls.length} item${shortfalls.length === 1 ? '' : 's'} that didn't come</a>` : ''}
         <button type="button" class="btn ${already ? '' : 'ghost '}gi-next" data-back>Back to deliveries</button>
       </div>`;
   }
@@ -557,7 +564,8 @@
     try {
       const res = await receivePurchaseOrder(getStoredConfig().spreadsheetId, poId, lines);
       clearDraft(poId);
-      result = { poId, supplier, ...res };
+      const shortfalls = receiveShortfalls(session.lines.map(l => ({ ...l, lots: l.missing ? [] : l.lots })));
+      result = { poId, supplier, shortfalls, ...res };
       history.replaceState({}, '', 'receiving.html');
       session = null;
       view = 'done';

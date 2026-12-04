@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -55,9 +55,9 @@
 <script src="js/dialog-guard.js?v=1"></script>
 <script src="js/daterange.js?v=1"></script>
 <script src="js/searchable-select.js?v=2"></script>
-<script src="js/cuts.js?v=1"></script>
+<script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/receive.js?v=1"></script>
+<script src="js/receive.js?v=2"></script>
 <script>
   let token = null;
   let suppliers = [];
@@ -265,7 +265,20 @@
   // another page (see openInPlace in js/shell.js). The param is stripped
   // the first time, so later reloads find nothing to do.
   function checkDeepLink() {
-    const id = new URLSearchParams(location.search).get('open');
+    const params = new URLSearchParams(location.search);
+    const reorder = params.get('reorder');
+    if (reorder) {
+      history.replaceState(null, '', location.pathname);
+      const lines = (params.get('lines') || '').split(',').filter(Boolean).map(x => {
+        const [code, qty, unit] = x.split(':');
+        return { code, name: productName(code), qty: parseFloat(qty) || 0, unit: unit || 'kg' };
+      }).filter(l => l.qty > 0 && productOf(l.code));
+      renderCreateForm({ supplier: reorder, lines, notes: params.get('from') ? `Re-order of what didn't arrive on ${params.get('from')}` : '' });
+      dialogEl.showModal();
+      guard.arm();
+      return;
+    }
+    const id = params.get('open');
     if (!id) return;
     history.replaceState(null, '', location.pathname);
     if (poRowsData.some(r => r.obj.ID === id)) openViewDialog(id);
@@ -293,8 +306,10 @@
 
   // ---- create PO ----
 
-  function renderCreateForm() {
-    draftLines = [];
+  // `prefill` ({ supplier, lines, notes }): a re-order of what a delivery
+  // didn't bring (reorderHref in js/receive.js).
+  function renderCreateForm(prefill = null) {
+    draftLines = prefill ? prefill.lines : [];
     form.innerHTML = `
       <div class="dlg-h">
         <div>
@@ -329,7 +344,7 @@
 
         <div class="field" style="margin-top:12px;">
           <label>Notes</label>
-          <textarea id="po_notes" placeholder="Optional"></textarea>
+          <textarea id="po_notes" placeholder="Optional">${prefill ? escapeHtml(prefill.notes || '') : ''}</textarea>
         </div>
         <div id="poDlgStatus" class="mono" style="margin-top:10px; font-size:12.5px; color:var(--steel);"></div>
       </div>
@@ -342,6 +357,7 @@
 
     const supplierSel = form.querySelector('#po_supplier');
     const searchInput = form.querySelector('#po_productSearch');
+    if (prefill) supplierSel.value = prefill.supplier;
     enhanceSelect(supplierSel);
     renderProductPicker(supplierSel.value);
 
@@ -680,10 +696,18 @@
       </div>
       <div class="dlg-b">
         <p class="sub" style="margin-bottom:12px;">A lot number and best-before date is required for anything you're receiving.</p>
-        <table class="form" id="po_receiveTable">
-          <thead><tr><th>Product</th><th class="num">Qty</th><th>Unit</th><th>Lot number</th><th>Best before</th><th></th></tr></thead>
-          <tbody></tbody>
-        </table>
+        <div class="recv-fill">
+          <span>Same for every blank row:</span>
+          <input type="text" id="po_fillLot" placeholder="Lot number" style="width:120px;">
+          <input type="date" id="po_fillBbe" aria-label="Best before">
+          <button type="button" class="btn ghost sm" id="po_fillBtn">Fill blanks</button>
+        </div>
+        <div class="recv-scroll">
+          <table class="form" id="po_receiveTable">
+            <thead><tr><th>Product</th><th class="num">Qty</th><th>Unit</th><th>Lot number</th><th>Best before</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
         <div class="field" style="margin-top:10px;">
           <label>Add item not on the original order</label>
           <div class="inline">
@@ -721,7 +745,30 @@
         const line = receiveLines[li];
         if (line.lots.length > 1) line.lots.splice(lj, 1);
         else if (line.isNew) receiveLines.splice(li, 1);
-        else line.lots[0] = { qty: '0', lot: '', bbe: '' };
+        // An ordered line that didn't come: received as 0, shown as "Not delivered".
+        else { line.lots[0] = { qty: '0', lot: '', bbe: '' }; line.missing = true; }
+        renderReceiveRows();
+        return;
+      }
+      const undoBtn = e.target.closest('[data-recv-undo]');
+      if (undoBtn) {
+        const line = receiveLines[parseInt(undoBtn.dataset.recvUndo, 10)];
+        const orig = lines.find(l => l.obj.ID === line.lineId);
+        line.missing = false;
+        line.lots = [{ qty: orig ? orig.obj['QTY ORDERED'] : '', lot: '', bbe: '' }];
+        renderReceiveRows();
+        return;
+      }
+      if (e.target.closest('#po_fillBtn')) {
+        const lot = form.querySelector('#po_fillLot').value.trim(), bbe = form.querySelector('#po_fillBbe').value;
+        if (!lot && !bbe) { setDlgStatus('Type a lot number or best-before to fill in.', 'error'); return; }
+        let n = 0;
+        receiveLines.forEach(l => { if (l.missing) return; l.lots.forEach(x => {
+          if (!(parseFloat(x.qty) > 0)) return;
+          if (lot && !x.lot.trim()) { x.lot = lot; n++; }
+          if (bbe && !x.bbe) { x.bbe = bbe; n++; }
+        }); });
+        setDlgStatus(n ? '' : 'Nothing blank to fill.');
         renderReceiveRows();
         return;
       }
@@ -755,7 +802,12 @@
       tbody.innerHTML = `<tr><td colspan="6" class="empty" style="padding:12px;">Nothing left to receive.</td></tr>`;
       return;
     }
-    tbody.innerHTML = receiveLines.map((l, li) => l.lots.map((lot, lj) => {
+    tbody.innerHTML = receiveLines.map((l, li) => l.missing ? `
+      <tr data-li="${li}" class="recv-missing">
+        <td>${productCell(productOf(l.code), escapeHtml(l.name))}</td>
+        <td colspan="4" class="muted">Not delivered</td>
+        <td><button type="button" class="btn ghost sm" data-recv-undo="${li}">Undo</button></td>
+      </tr>` : l.lots.map((lot, lj) => {
       const first = lj === 0;
       const last = lj === l.lots.length - 1;
       return `
@@ -782,9 +834,15 @@
     setDlgStatus('Recording delivery...');
     try {
       const { already, filled, short } = await receivePurchaseOrder(cfg.spreadsheetId, po.obj.ID, receiveLines);
+      const ordered = Object.fromEntries(polRowsData.filter(l => l.obj['PO ID'] === po.obj.ID).map(l => [l.obj.ID, l.obj['QTY ORDERED']]));
+      const shortfalls = receiveShortfalls(receiveLines.map(l => ({ ...l, ordered: ordered[l.lineId] })));
       dialogEl.close();
       await loadAll();
       if (already) { setStatus(`${po.obj.ID} is already ${already.toLowerCase()}, so nothing was recorded.`, 'error'); return; }
+      if (shortfalls.length && confirm(`${shortfalls.length} item(s) didn't fully arrive. Start a new PO to ${po.obj.SUPPLIER} for what's missing?`)) {
+        location.href = reorderHref(po.obj.SUPPLIER, po.obj.ID, shortfalls);
+        return;
+      }
       setStatus(`${po.obj.ID} marked as delivered.`
         + (filled ? ` ${filled} reserved order line allocation(s) filled with the lots received.` : '')
         + (short.length ? ` Not enough arrived for ${short.join(', ')} — those lines need re-allocating or replacing.` : ''), short.length ? 'error' : 'ok');

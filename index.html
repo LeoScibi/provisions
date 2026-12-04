@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -62,10 +62,10 @@
 <script src="js/shell.js?v=17"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=1"></script>
+<script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/checklists.js?v=1"></script>
-<script src="js/lists-data.js?v=6"></script>
+<script src="js/lists-data.js?v=7"></script>
 <script>
   const signInBtn = document.getElementById('signInBtn');
   let tokenClient = null;
@@ -144,7 +144,7 @@
     return {
       date, orders, counts, zones,
       allocate: open.filter(o => statusOf(o) === 'New' || packLines(o).some(l => l.short)),
-      pick: open.filter(o => statusOf(o) === 'Allocated'),
+      pick: open.filter(o => statusOf(o) === 'Allocated' && orderNeedsPick(data.lines.filter(l => l['ORDER ID'] === o.ID), data.productByCode)),
       toWeigh, weighOrders: weighing.length,
       pack: open.filter(o => ['Picked', 'Cut'].includes(statusOf(o)) && !weighing.includes(o.ID)),
       dispatch: open.filter(o => statusOf(o) === 'Packed'),
@@ -191,6 +191,8 @@
       </div>`;
   }
 
+  let overdueDay = ''; // earliest delivery date before today with orders not dispatched
+
   function renderRunToday(run) {
     const box = document.getElementById('runToday');
     if (!run) {
@@ -209,7 +211,7 @@
     const steps = [
       run.allocate.length ? { title: 'Allocate stock', sub: `${plural(run.allocate.length, 'order')} not fully covered`, count: run.allocate.length, href: `orders.html${q}`, action: 'Open orders' } : null,
       { title: 'Pick', sub: `${plural(run.pick.length, 'order')} allocated, ready to pick`, count: run.pick.length, href: `picking.html${q}`, action: 'Picking list' },
-      { title: 'Weigh cuts', sub: `${plural(run.toWeigh, 'piece')} across ${plural(run.weighOrders, 'order')}`, count: run.toWeigh, href: 'cutting.html', action: 'Weigh cuts' },
+      { title: 'Weigh cuts', sub: `${plural(run.toWeigh, 'piece')} across ${plural(run.weighOrders, 'order')}`, count: run.toWeigh, href: `cutting.html${q}`, action: 'Weigh cuts' },
       { title: 'Pack', sub: `${plural(run.pack.length, 'order')} picked and weighed`, count: run.pack.length, href: `lists.html${q}`, action: 'Packing slips' },
       { title: 'Load and dispatch', sub: `${plural(run.dispatch.length, 'order')} packed`, count: run.dispatch.length, href: `day-sheet.html${q}`, action: 'Day sheet' },
       { title: 'Invoice in Xero', sub: `${run.invoiceable} of ${run.billable} ready · every piece must be weighed first`, count: run.invoiceable, href: `lists.html${q}`, action: 'Export to Xero', later: !run.invoiceable && run.billable > 0 }
@@ -223,6 +225,7 @@
         <a class="run-link" href="orders.html${q}">${plural(run.orders.length, 'order')} · open pipeline</a>
       </div>
       ${stageBar(run, true)}
+      ${overdueDay ? `<a class="todo" href="orders.html?day=${overdueDay}"><span>Earlier days still open — oldest ${escapeHtml(whenLabel(overdueDay))}</span><span>Open →</span></a>` : ''}
       <div class="steps">${steps.map((s, i) => stepRow(i + 1, s)).join('')}</div>`;
   }
 
@@ -297,7 +300,8 @@
     inStock.forEach(l => { onHand[l.code] = (onHand[l.code] || 0) + l.left; });
     return {
       held,
-      shortDated: inStock.filter(l => l.bbe && daysUntil(l.bbe) <= ALERT_SHORT_DAYS).length,
+      shortDated: inStock.filter(l => l.bbe && daysUntil(l.bbe) >= 0 && daysUntil(l.bbe) <= ALERT_SHORT_DAYS).length,
+      expired: inStock.filter(l => l.bbe && daysUntil(l.bbe) < 0).length,
       low: data.products.filter(p => {
         const t = parseFloat(p['Reorder threshold']);
         return t > 0 && (onHand[p['Product code']] || 0) < t;
@@ -310,9 +314,10 @@
     const html = [
       chip(onHeld, `${plural(onHeld, 'order')} on a lot on hold`, 'recall.html', 'crit'),
       chip(stock.held, `${plural(stock.held, 'lot')} on hold`, 'recall.html', 'crit'),
-      chip(overdue, `${plural(overdue, 'order')} from earlier days not dispatched`, 'orders.html', 'crit'),
+      chip(overdue, `${plural(overdue, 'order')} from earlier days not dispatched`, `orders.html${overdueDay ? '?day=' + overdueDay : ''}`, 'crit'),
       chip(gi.late.length, `${plural(gi.late.length, 'PO')} late`, 'purchase-orders.html', 'crit'),
       chip(short, `${plural(short, 'order')} short of stock`, 'orders.html', 'crit'),
+      chip(stock.expired, `${plural(stock.expired, 'lot')} out of date on the shelf`, 'products.html?filter=expired', 'crit'),
       chip(stock.shortDated, `${plural(stock.shortDated, 'lot')} short-dated`, 'products.html?filter=dated', 'yell'),
       chip(stock.low, `${plural(stock.low, 'product')} low`, 'products.html?filter=short', 'plain'),
       chip(cl.sentBack.length, `${plural(cl.sentBack.length, 'checklist')} sent back`, 'checklists.html', 'crit'),
@@ -342,7 +347,7 @@
     const inCount = gi.late.length + gi.dueToday.length;
     document.getElementById('phoneTasks').innerHTML = `
       ${run ? `<div class="task-run"><span>${escapeHtml(whenLabel(run.date))}</span><strong>${runTitle(run)} · ${plural(run.orders.length, 'order')}</strong></div>` : ''}
-      ${tile('cutting.html', 'Weigh cuts', run && run.toWeigh ? `${plural(run.toWeigh, 'piece')} · ${plural(run.weighOrders, 'order')}` : 'Nothing to weigh', run ? run.toWeigh : 0, '<path d="M5 20h14"/><path d="M12 4v4"/><path d="M6 8h12l-2 8H8z"/>', true)}
+      ${tile(`cutting.html${q}`, 'Weigh cuts', run && run.toWeigh ? `${plural(run.toWeigh, 'piece')} · ${plural(run.weighOrders, 'order')}` : 'Nothing to weigh', run ? run.toWeigh : 0, '<path d="M5 20h14"/><path d="M12 4v4"/><path d="M6 8h12l-2 8H8z"/>', true)}
       ${tile('receiving.html', 'Goods in', inCount ? `${plural(inCount, 'delivery', 'deliveries')} due` : 'None due', inCount, '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>')}
       ${tile(`picking.html${q}`, 'Pick', run && run.pick.length ? `${plural(run.pick.length, 'order')} ready` : 'Nothing to pick', run ? run.pick.length : 0, '<path d="M9 5h9M9 12h9M9 19h9"/><path d="M4.5 5l1 1 2-2M4.5 12l1 1 2-2M4.5 19l1 1 2-2"/>')}
       ${tile(`lists.html${q}`, 'Pack', run && run.pack.length ? `${plural(run.pack.length, 'order')} ready` : 'Nothing to pack', run ? run.pack.length : 0, '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/>')}
@@ -370,7 +375,10 @@
       const gi = goodsIn();
       const today = todayIso();
       const undispatched = data.orders.filter(o => statusOf(o) !== 'Dispatched');
-      const overdue = undispatched.filter(o => o['DELIVERY DATE'] && o['DELIVERY DATE'] < today).length;
+      const overdueOrders = undispatched.filter(o => o['DELIVERY DATE'] && o['DELIVERY DATE'] < today);
+      const overdue = overdueOrders.length;
+      // Earliest day still open: the alert and the run card link to its pipeline.
+      overdueDay = overdueOrders.map(o => o['DELIVERY DATE']).sort()[0] || '';
       const short = undispatched.filter(o => packLines(o).some(l => l.short)).length;
       const onHeld = undispatched.filter(o => packLines(o).some(l => l.held)).length;
       renderAlerts(gi, stockAlerts(), overdue, short, onHeld, cl);

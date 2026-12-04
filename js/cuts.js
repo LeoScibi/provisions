@@ -56,6 +56,22 @@ function linePieces(line, source) {
   return { count: Math.ceil(qty), nominal: source.perUnit };
 }
 
+// An order's statuses go Allocated → Picked (whole items off the shelf) →
+// Cut (every weighed piece in) → Packed. An order with nothing to pick (all
+// its lines weighed) goes straight from Allocated to Cut; one with nothing to
+// weigh skips Cut. orderNeedsPick: has it any line that isn't weighed?
+function orderNeedsPick(lines, productByCode) {
+  return lines.some(l => !weighSource(l, productByCode));
+}
+// Has every weighed piece on these lines got its Cuts row? (piecesOf(line)
+// gives how many are weighed so far.) True for an order with nothing to weigh.
+function orderAllWeighed(lines, productByCode, piecesOf) {
+  return lines.every(l => {
+    const source = weighSource(l, productByCode);
+    return !source || piecesOf(l) >= linePieces(l, source).count;
+  });
+}
+
 // Weighed pieces by order line: { lineId: [{ rowNumber, obj }] }.
 function cutsByLine(cutRows) {
   const out = {};

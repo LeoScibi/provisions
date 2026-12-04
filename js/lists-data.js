@@ -60,6 +60,7 @@ async function loadListsData(spreadsheetId, token) {
 
   return {
     orders: toObjects(orderRows).map((o, i) => ({ ...o, rowNumber: i + 2 })),
+    orderHeaders: orderRows[0] || [],
     lines: toObjects(lineRows),
     allocs: toObjects(allocRows),
     productByCode, deliveryByKey, customerByName,
@@ -116,6 +117,15 @@ function fmtDateShort(iso) {
   const d = new Date(iso + 'T00:00:00');
   if (isNaN(d)) return iso;
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+// Best-before dates: day, month and year ("28 Sept 2027") — a lot can be
+// good for a year or more, so the weekday would mislead.
+function fmtBbe(iso) {
+  if (!iso) return '';
+  const d = new Date(iso + 'T00:00:00');
+  if (isNaN(d)) return iso;
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 function fmtDateLong(iso) {
@@ -319,4 +329,25 @@ function listNotesHtml(inWeek, undated) {
       <div class="note no-print">
         <strong>${shortCount} line(s) still need stock allocated</strong> — they're flagged below. Allocate them on the <a href="orders.html" style="color:inherit; text-decoration:underline;">Orders</a> page.
       </div>` : '');
+}
+
+// Sets STATUS on several orders (from data.orders) in one write and updates
+// them in data. statusOf(order) gives each one's new status, or null to
+// leave it.
+async function setOrderStatuses(spreadsheetId, orders, statusOf) {
+  const col = data.orderHeaders.indexOf('STATUS');
+  if (col < 0) throw new Error('Orders has no STATUS column.');
+  const changes = orders.map(o => ({ o, status: statusOf(o) })).filter(x => x.status && x.status !== x.o.STATUS);
+  if (!changes.length) return 0;
+  await sheetsBatchUpdateValues(spreadsheetId,
+    changes.map(x => ({ range: `Orders!${colLetter(col + 1)}${x.o.rowNumber}`, values: [[x.status]] })));
+  changes.forEach(x => { x.o.STATUS = x.status; });
+  return changes.length;
+}
+
+// After picking: Cut if every weighed piece is already in, else Picked.
+function statusAfterPick(order) {
+  const lines = data.lines.filter(l => l['ORDER ID'] === order.ID);
+  const hasWeighed = lines.some(l => weighSource(l, data.productByCode));
+  return hasWeighed && orderAllWeighed(lines, data.productByCode, l => (data.cutsOfLine[l.ID] || []).length) ? 'Cut' : 'Picked';
 }

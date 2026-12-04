@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -31,7 +31,7 @@
         <div class="row grid3">
           <div class="col field"><label for="f_product">Product</label><input type="search" id="f_product" list="productList" placeholder="Name or code — includes its wheel and portions" autocomplete="off"><datalist id="productList"></datalist></div>
           <div class="col field"><label for="f_supplier">Supplier</label><select id="f_supplier"><option value="">Any supplier</option></select></div>
-          <div class="col field"><label for="f_lots">Lot numbers</label><input type="text" id="f_lots" placeholder="One or more, comma or space separated" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+          <div class="col field"><label for="f_lots">Lot numbers</label><input type="text" id="f_lots" placeholder="One or more, separated by commas" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
           <div class="col field"><label for="f_bbeFrom">Best before from</label><input type="date" id="f_bbeFrom"></div>
           <div class="col field"><label for="f_bbeTo">Best before to</label><input type="date" id="f_bbeTo"></div>
           <div class="col field"><label for="f_recFrom">Received from</label><input type="date" id="f_recFrom"></div>
@@ -252,7 +252,9 @@
     const v = id => document.getElementById(id).value.trim();
     return {
       product: v('f_product'), supplier: v('f_supplier'),
-      lots: v('f_lots').split(/[\s,;]+/).map(normLot).filter(Boolean),
+      // Commas separate lots; a space might be inside one ("L261013 288"
+      // on a notice) or between two, so match either reading.
+      lots: [...new Set([...v('f_lots').split(/[,;\n]+/), ...v('f_lots').split(/[\s,;]+/)].map(normLot).filter(Boolean))],
       bbeFrom: v('f_bbeFrom'), bbeTo: v('f_bbeTo'), recFrom: v('f_recFrom'), recTo: v('f_recTo')
     };
   }
@@ -535,7 +537,7 @@
       <section class="panel" style="margin-bottom:18px; overflow:hidden;">
         <div class="panel-h">
           <h3>On the shelf</h3>
-          <span class="muted" style="font-size:13px;">Keep it on hold until it’s returned or destroyed, then take it off stock with Stock → Adjust stock → Remove</span>
+          <span class="muted" style="font-size:13px;">Keep it on hold until it’s returned or destroyed, then take it off stock from the product’s Stock tab: Adjust stock → Remove</span>
         </div>
         <div class="scroll" style="overflow-x:auto;">
           <table><thead><tr><th>Product</th><th>Lot</th><th>Best before</th><th class="num">Left</th><th></th></tr></thead>

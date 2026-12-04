@@ -183,3 +183,19 @@ async function cancelPurchaseOrder(spreadsheetId, poId) {
   ]);
   return { filled: 0, short: plan.short };
 }
+
+// What an ordered line came up short by: [{ code, qty, unit }] for the lines
+// (as receivePurchaseOrder takes them, plus `ordered`) that didn't fully arrive.
+function receiveShortfalls(lines) {
+  return lines.filter(l => !l.isNew).map(l => {
+    const got = (l.lots || []).reduce((s, x) => s + (parseFloat(x.qty) || 0), 0);
+    return { code: l.code, unit: l.unit, qty: Math.round(((parseFloat(l.ordered) || 0) - got) * 1000) / 1000 };
+  }).filter(x => x.qty > 0.0001);
+}
+
+// A link to a new PO with the same supplier, filled in with what didn't come
+// (purchase-orders.html?reorder=…).
+function reorderHref(supplier, poId, shortfalls) {
+  const q = new URLSearchParams({ reorder: supplier, from: poId, lines: shortfalls.map(x => `${x.code}:${x.qty}:${x.unit}`).join(',') });
+  return `purchase-orders.html?${q}`;
+}

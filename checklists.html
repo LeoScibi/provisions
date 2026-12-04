@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -65,6 +65,25 @@
   const myName = () => { try { return localStorage.getItem(NAME_KEY) || ''; } catch (e) { return ''; } };
   const setMyName = n => { try { localStorage.setItem(NAME_KEY, n); } catch (e) {} };
   const manager = () => checklistManager(data.staff);
+  // Who's filling in: on the home screen and again on every list (a link
+  // from Today opens the list directly), remembered on this phone.
+  function nameControl() {
+    const name = myName();
+    const staffNames = data.staff.map(s => s.NAME);
+    return staffNames.length
+      ? `<select id="clName" class="cl-name"><option value="">Choose your name…</option>${staffNames.map(n => `<option${n === name ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`
+      : `<input id="clName" class="cl-name" placeholder="Your name" value="${esc(name)}">`;
+  }
+  function wireNameControl() {
+    const nameEl = document.getElementById('clName');
+    if (nameEl) nameEl.onchange = nameEl.oninput = () => setMyName(nameEl.value.trim());
+  }
+  // A manager doesn't approve their own list while there's another manager
+  // who can; a one-manager business still can.
+  function ownList(run, mgr) {
+    if (!mgr || run['DONE BY'] !== mgr.NAME) return false;
+    return data.staff.some(s => s.NAME !== mgr.NAME && /^manager$/i.test(s.ROLE || '') && (s.EMAIL || '').trim());
+  }
   const statusTag = run => {
     if (!run) return '<span class="tag t-amb">To do</span>';
     const cls = { Submitted: 't-warn', Approved: 't-ok', 'Sent back': 't-crit' }[run.STATUS] || 't-amb';
@@ -118,11 +137,7 @@
       return;
     }
     const mgr = manager();
-    const name = myName();
-    const staffNames = data.staff.map(s => s.NAME);
-    const nameCtl = staffNames.length
-      ? `<select id="clName" class="cl-name"><option value="">Choose your name…</option>${staffNames.map(n => `<option${n === name ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`
-      : `<input id="clName" class="cl-name" placeholder="Your name" value="${esc(name)}">`;
+    const nameCtl = nameControl();
 
     const tile = key => {
       const list = checklistByKey(key);
@@ -139,7 +154,7 @@
     const duePos = data.pos.filter(p => p.ID && p.STATUS !== 'Cancelled' && !doneRefs.has(p.ID) &&
       clIso(p['EXPECTED START DATE'] || p['ORDER DATE']) <= addDays(date, 1) && clIso(p['EXPECTED END DATE'] || p['EXPECTED START DATE']) >= addDays(date, -3));
 
-    const waiting = mgr ? data.runs.filter(r => r.STATUS === 'Submitted') : [];
+    const waiting = mgr ? data.runs.filter(r => r.STATUS === 'Submitted' && !ownList(r, mgr)) : [];
     const sentBack = data.runs.filter(r => r.STATUS === 'Sent back');
     const recent = data.runs.slice().sort((a, b) => (b['SUBMITTED AT'] || '').localeCompare(a['SUBMITTED AT'] || '')).slice(0, 15);
     const runRow = r => `<a class="cl-row" href="?run=${encodeURIComponent(r.ID)}">
@@ -176,8 +191,7 @@
       </div>
       ${recent.length ? `<div class="panel"><div class="panel-h"><h3>Recent</h3></div><div class="cl-rows">${recent.map(runRow).join('')}</div></div>` : ''}`;
 
-    const nameEl = document.getElementById('clName');
-    nameEl.onchange = nameEl.oninput = () => setMyName(nameEl.value.trim());
+    wireNameControl();
     document.getElementById('clPrev').onclick = () => { date = addDays(date, -1); renderHome(); };
     document.getElementById('clNext').onclick = () => { date = addDays(date, 1); renderHome(); };
     out.querySelectorAll('[data-open]').forEach(b => b.onclick = () => {
@@ -280,12 +294,14 @@
       ${!answers.length ? `<div class="note">No checks for this list${list.key === 'cleaning' ? ` on ${esc(clWeekday(fill.date))}s` : ''} — add them on <a href="checklist-setup.html" style="color:inherit;text-decoration:underline;">Staff &amp; items</a>.</div>` : ''}
       <div class="cl-cards">${answers.map(card).join('')}</div>
       <label class="cl-notes">Anything else?<textarea id="clNotes" rows="2">${esc(fill.notes)}</textarea></label>
+      <label class="cl-notes">Filled in by${nameControl()}</label>
       <div class="cl-submit">
         <span class="muted" id="clLeft">${left ? `${left} to go` : 'All done'}</span>
         <button type="button" class="btn" id="clSubmit"${answers.length ? '' : ' disabled'}>${fill.run ? 'Resubmit' : 'Submit'} for approval</button>
       </div>`;
 
     document.getElementById('clBack').onclick = () => renderHome();
+    wireNameControl();
     out.querySelectorAll('[data-v]').forEach(b => b.onclick = () => {
       const a = answers[b.dataset.i];
       a.value = a.value === b.dataset.v ? '' : b.dataset.v;
@@ -314,8 +330,9 @@
   }
 
   async function submitFill() {
-    const name = myName() || (manager() && manager().NAME) || '';
-    if (!name) { renderHome(); setStatus('Choose your name first.', 'error'); document.getElementById('clName')?.focus(); return; }
+    const nameEl = document.getElementById('clName');
+    const name = (nameEl ? nameEl.value : '').trim();
+    if (!name) { nameEl?.scrollIntoView({ behavior: 'smooth', block: 'center' }); nameEl?.focus(); setStatus('Choose who filled it in first.', 'error'); showToast('Choose who filled it in first.', 'error'); return; }
     const missing = fill.answers.findIndex(a => a.required && !answered(a));
     if (missing >= 0) return nudge(missing, 'Answer this one first.');
     const bad = fill.answers.findIndex(a => a.type === 'temp' && answered(a) && isNaN(parseFloat(a.value)));
@@ -382,7 +399,8 @@
       <p class="muted">Completed by <b>${esc(run['DONE BY'])}</b> · ${esc(run['SUBMITTED AT'])}${run['REVIEWED BY'] ? `<br>${run.STATUS === 'Approved' ? 'Approved' : 'Reviewed'} by <b>${esc(run['REVIEWED BY'])}</b> · ${esc(run['REVIEWED AT'])}` : ''}</p>
       ${run['MANAGER NOTE'] ? `<div class="note"><b>Manager:</b> ${esc(run['MANAGER NOTE'])}</div>` : ''}
       ${run['PDF URL'] ? `<p><a class="btn ghost sm" href="${esc(run['PDF URL'])}" target="_blank" rel="noopener">Open the PDF</a></p>` : ''}
-      ${run.STATUS === 'Submitted' && mgr ? `
+      ${run.STATUS === 'Submitted' && ownList(run, mgr) ? `<p class="muted">You filled this in, so another manager approves it.</p>` : ''}
+      ${run.STATUS === 'Submitted' && mgr && !ownList(run, mgr) ? `
         <div class="panel"><div class="panel-b">
           <label class="cl-notes" style="margin:0 0 12px;">Note (needed to send back)<textarea id="clMgrNote" rows="2"></textarea></label>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
@@ -406,6 +424,7 @@
   // one; then STATUS / REVIEWED BY / AT / MANAGER NOTE / PDF URL (E, H–K).
   async function review(run, status, pdfOnly = false) {
     const mgr = manager();
+    if (!pdfOnly && ownList(run, mgr)) { setStatus('Another manager approves your own lists.', 'error'); return; }
     const note = (document.getElementById('clMgrNote')?.value || '').trim();
     if (status === 'Sent back' && !note) { setStatus('Say what needs fixing in the note.', 'error'); document.getElementById('clMgrNote').focus(); return; }
     out.querySelectorAll('.btn').forEach(b => b.disabled = true);

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -32,6 +32,7 @@
       <button type="button" class="btn ghost sm" id="reloadBtn">Reload</button>
       <button type="button" class="btn ghost sm" id="addWasteBtn">+ Waste</button>
     </div>
+    <div id="dayChips" class="day-chips"></div>
     <div id="cutOut"></div>
     <div id="status" class="mono" style="margin-top:10px; font-size:12.5px; color:var(--steel);"></div>
   </div>
@@ -47,10 +48,12 @@
 <script src="js/util.js?v=3"></script>
 <script src="js/dialog-guard.js?v=1"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=1"></script>
+<script src="js/cuts.js?v=2"></script>
 <script>
   let token = null;
   let weekOffset = 0;
+  // One delivery day (?day=YYYY-MM-DD from Today / the pipeline, or a chip), or '' for the week.
+  let dayFilter = (() => { const d = new URLSearchParams(location.search).get('day'); return /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : ''; })();
   let data = null;          // everything read from the sheet
   let tabIds = null;        // tab name -> sheetId, for the batched saves
   const drafts = {};        // piece key -> weight typed but not saved, kept across re-renders
@@ -175,19 +178,33 @@
   // ---- what to cut ----
 
   // What's left of each lot of a product, on the shelf, earliest best-before first.
+  // A product's lots: `remaining` is free (not allocated to anything);
+  // `onShelf` is physically here — only dispatched orders, waste and
+  // adjustments have taken it, so a wheel allocated to orders and being cut
+  // still counts (that's the lot rind trim comes off).
   function lotsOf(code) {
     const lots = {};
     data.deliveries.filter(d => d['PRODUCT CODE'] === code).forEach(d => {
       const b = d['BATCH/LOT NUMBER'];
-      if (!lots[b]) lots[b] = { lot: b, bbe: d['BEST BEFORE DATE'] || '', remaining: 0, unit: d.UNIT || 'kg', test: d.NOTES === 'TEST' };
+      if (!lots[b]) lots[b] = { lot: b, bbe: d['BEST BEFORE DATE'] || '', remaining: 0, onShelf: 0, unit: d.UNIT || 'kg', test: d.NOTES === 'TEST' };
       lots[b].remaining += parseFloat(d['QTY RECEIVED']) || 0;
+      lots[b].onShelf += parseFloat(d['QTY RECEIVED']) || 0;
     });
+    const gone = a => a['ORDER LINE ID'] === 'ADJUSTMENT' || dispatchedLine(a['ORDER LINE ID']);
     data.allocs.forEach(a => {
       if (a.obj['PRODUCT CODE'] === code && lots[a.obj['BATCH/LOT NUMBER']] && !a.obj['PO LINE ID']) {
-        lots[a.obj['BATCH/LOT NUMBER']].remaining -= parseFloat(a.obj['QTY ALLOCATED']) || 0;
+        const q = parseFloat(a.obj['QTY ALLOCATED']) || 0;
+        lots[a.obj['BATCH/LOT NUMBER']].remaining -= q;
+        if (gone(a.obj)) lots[a.obj['BATCH/LOT NUMBER']].onShelf -= q;
       }
     });
     return Object.values(lots).sort((a, b) => (a.bbe || '9999').localeCompare(b.bbe || '9999'));
+  }
+
+  function dispatchedLine(lineId) {
+    const line = data.lines.find(l => l.ID === lineId);
+    const order = line && data.orders.find(o => o.obj.ID === line['ORDER ID']);
+    return !!order && order.obj.STATUS === 'Dispatched';
   }
 
   function splitPortionName(name) {
@@ -217,10 +234,29 @@
     return out;
   }
 
+  // Chips for each delivery day in the week with pieces to weigh (count of
+  // pieces), plus the whole week.
+  function renderCutDayChips(weekOrders) {
+    const days = {};
+    weekOrders.forEach(o => data.lines.filter(l => l['ORDER ID'] === o.ID).forEach(l => {
+      const source = weighSource(l, data.productByCode);
+      if (source) days[o['DELIVERY DATE']] = (days[o['DELIVERY DATE']] || 0) + linePieces(l, source).count;
+    }));
+    const dates = Object.keys(days).sort();
+    if (dayFilter && !days[dayFilter]) dayFilter = '';
+    const box = document.getElementById('dayChips');
+    if (dates.length < 2 && !dayFilter) { box.innerHTML = ''; return; }
+    const total = dates.reduce((s, d) => s + days[d], 0);
+    const chip = (day, label, n) => `<button type="button" class="day-chip${dayFilter === day ? ' on' : ''}" data-day="${day}" aria-pressed="${dayFilter === day}">${escapeHtml(label)} <span>${n}</span></button>`;
+    box.innerHTML = chip('', 'Whole week', total) + dates.map(d => chip(d, fmtDateShort(d), days[d])).join('');
+  }
+
   function buildGroups() {
     const { startIso, endIso } = weekRange(weekOffset);
-    const orders = data.orders.map(o => o.obj)
+    const weekOrders = data.orders.map(o => o.obj)
       .filter(o => o.STATUS !== 'Dispatched' && o['DELIVERY DATE'] >= startIso && o['DELIVERY DATE'] <= endIso);
+    renderCutDayChips(weekOrders);
+    const orders = dayFilter ? weekOrders.filter(o => o['DELIVERY DATE'] === dayFilter) : weekOrders;
     const byLine = cutsByLine(data.cuts);
     const groups = {};
     const zoneRank = z => z === 'Out of London' ? 0 : z === 'London' ? 1 : 2;
@@ -360,7 +396,7 @@
     const setupNote = data.tabsReady ? '' : `<div class="note">The Cuts and Waste tabs aren't in the sheet yet — run <a href="setup.html" style="color:inherit; text-decoration:underline;">Setup</a> before recording weights.</div>`;
     const groups = buildGroups();
     if (!groups.length) {
-      out.innerHTML = setupNote + `<div class="empty" style="padding:24px;">Nothing to cut for delivery this week. Use the arrows to look at another week.</div>` + wasteHtml();
+      out.innerHTML = setupNote + `<div class="empty" style="padding:24px;">Nothing to cut for delivery ${dayFilter ? 'on ' + escapeHtml(fmtDateShort(dayFilter)) : 'this week'}. Use the arrows to look at another week.</div>` + wasteHtml();
       return;
     }
     const all = groups.flatMap(g => g.pieces);
@@ -491,22 +527,21 @@
     }
   }
 
-  // An order moves to Cut when its last piece is weighed, and back when one
-  // is undone. Only from Allocated or Picked: a New order is still short of
-  // stock, and Packed or Dispatched are past this step.
+  // An order moves to Cut when its last piece is weighed — from Picked, or
+  // from Allocated when it has nothing to pick (js/cuts.js) — and back when
+  // one is undone. A New order is still short of stock, and Packed or
+  // Dispatched are past this step.
   function statusRequests(cfg, orderId, ordersSheet, { add, undo }) {
     const order = data.orders.find(o => o.obj.ID === orderId);
     const col = data.orderHeaders.indexOf('STATUS');
     if (!order || col < 0) return [];
     const status = order.obj.STATUS;
-    if (undo) return status === 'Cut' ? [updateCellRequest(ordersSheet, order.rowNumber, col, 'Allocated')] : [];
-    if (status !== 'Allocated' && status !== 'Picked') return [];
+    const lines = data.lines.filter(l => l['ORDER ID'] === orderId);
+    const needsPick = orderNeedsPick(lines, data.productByCode);
+    if (undo) return status === 'Cut' ? [updateCellRequest(ordersSheet, order.rowNumber, col, needsPick ? 'Picked' : 'Allocated')] : [];
+    if (status !== 'Picked' && !(status === 'Allocated' && !needsPick)) return [];
     const byLine = cutsByLine(data.cuts);
-    const allWeighed = data.lines.filter(l => l['ORDER ID'] === orderId).every(l => {
-      const source = weighSource(l, data.productByCode);
-      if (!source) return true;
-      return (byLine[l.ID] || []).length + (l.ID === add ? 1 : 0) >= linePieces(l, source).count;
-    });
+    const allWeighed = orderAllWeighed(lines, data.productByCode, l => (byLine[l.ID] || []).length + (l.ID === add ? 1 : 0));
     return allWeighed ? [updateCellRequest(ordersSheet, order.rowNumber, col, 'Cut')] : [];
   }
 
@@ -556,7 +591,7 @@
   let wasteReason = '';
 
   function wasteProducts() {
-    return data.products.filter(p => !p['Cut from (code)'] && lotsOf(p['Product code']).some(l => l.remaining > 0.0001))
+    return data.products.filter(p => !p['Cut from (code)'] && lotsOf(p['Product code']).some(l => l.onShelf > 0.0001))
       .sort((a, b) => a['Product name'].localeCompare(b['Product name']));
   }
 
@@ -609,9 +644,10 @@
 
   function fillWasteLots() {
     const code = wasteForm.querySelector('#w_product').value;
-    const lots = code ? lotsOf(code).filter(l => l.remaining > 0.0001) : [];
+    const lots = code ? lotsOf(code).filter(l => l.onShelf > 0.0001) : [];
+    const r = n => Math.round(Math.max(0, n) * 1000) / 1000;
     wasteForm.querySelector('#w_lot').innerHTML = lots.length
-      ? lots.map(l => `<option value="${escapeHtml(l.lot)}">${escapeHtml(l.lot)}${l.bbe ? ' · BB ' + escapeHtml(fmtDateShort(l.bbe)) : ''} · ${escapeHtml(qtyUnit(Math.round(l.remaining * 1000) / 1000, l.unit))} free</option>`).join('')
+      ? lots.map(l => `<option value="${escapeHtml(l.lot)}">${escapeHtml(l.lot)}${l.bbe ? ' · BB ' + escapeHtml(fmtDateShort(l.bbe)) : ''} · ${escapeHtml(qtyUnit(r(l.onShelf), l.unit))} here${l.remaining < l.onShelf - 0.0001 ? `, ${escapeHtml(qtyUnit(r(l.remaining), l.unit))} free` : ''}</option>`).join('')
       : '<option value="">Pick a product first</option>';
     wasteForm.querySelector('#w_unit').textContent = lots.length ? `(${unitLabel(lots[0].unit)})` : '';
   }
@@ -717,8 +753,19 @@
 
   function shiftWeek(delta) {
     weekOffset = delta === 0 ? 0 : weekOffset + delta;
+    dayFilter = '';
     renderWeekLabel();
     if (data) render();
+  }
+  document.getElementById('dayChips').addEventListener('click', e => {
+    const chip = e.target.closest('[data-day]');
+    if (!chip || !data) return;
+    dayFilter = chip.dataset.day;
+    render();
+  });
+  if (dayFilter) {
+    const mon = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+    weekOffset = Math.round((mon(new Date(dayFilter + 'T00:00:00')) - mon(new Date())) / (7 * 86400000));
   }
   document.getElementById('prevWeekBtn').addEventListener('click', () => shiftWeek(-1));
   document.getElementById('nextWeekBtn').addEventListener('click', () => shiftWeek(1));

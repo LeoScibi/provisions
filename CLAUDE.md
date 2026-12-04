@@ -147,7 +147,9 @@ models, sheet schemas, or conventions between the two.
   `purchase-orders.html`, or `receiving.html` on a phone) is the only normal
   path onto the Deliveries tab: it appends the resulting rows there and fills
   in each line's received qty/lot/best-before. Both call
-  `receivePurchaseOrder()` in `js/receive.js`, one all-or-nothing
+  `receivePurchaseOrder()` in `js/receive.js` (both then offer a new PO for
+  whatever didn't arrive: `receiveShortfalls()` → `reorderHref()`, opening
+  `purchase-orders.html?reorder=SUPPLIER&from=PO&lines=CODE:QTY:UNIT,…`), one all-or-nothing
   `spreadsheets.batchUpdate` that re-reads the PO first and writes nothing if
   it's no longer Ordered. `receiving.html` keeps typed entries in localStorage
   until the confirm succeeds, because signal in the fridge can't be relied on.
@@ -250,8 +252,15 @@ models, sheet schemas, or conventions between the two.
   kilos (`planAllocationChange()`), and waste adds an `ADJUSTMENT` Allocations
   row. Each save is one all-or-nothing `spreadsheets.batchUpdate`. `lineNeed()`
   in `orders.html` counts weighed pieces at their actual weight, so a cut
-  under nominal isn't "short". An order moves Allocated/Picked → Cut when its
-  last piece is weighed. Removing a line or order also deletes its Cuts.
+  under nominal isn't "short". An order moves to Cut when its last piece is
+  weighed — from Picked, or from Allocated only when it has nothing to pick
+  (`orderNeedsPick()` / `orderAllWeighed()` in `js/cuts.js`); undoing a piece
+  goes back to Picked (or Allocated). The Picking list's "Mark N order(s)
+  picked" sets Picked, or Cut when the cheese is already weighed
+  (`statusAfterPick()`); the Packing page's slips mark Packed (not while
+  short or unweighed) and Dispatched (`setOrderStatuses()` in
+  `js/lists-data.js`). A Dispatched order is read-only in the order dialog
+  until its status is moved back. Removing a line or order also deletes its Cuts.
   `trace.html?lot=…` (linked from a product's Stock tab) shows a lot's
   delivery, customers, piece weights and waste.
 - **Recalls / lot holds** (`recall.html`, `js/lot-holds.js`): find lots by
@@ -310,7 +319,10 @@ models, sheet schemas, or conventions between the two.
   computed on-hand qty into StockTakeLines (`SYSTEM QTY`) with a blank
   `COUNTED QTY` — blank vs filled (not a status flag) is what "next
   uncounted item" walks through, so a genuine zero count must be saved as
-  `"0"`, never left blank.
+  `"0"`, never left blank. `SYSTEM QTY` is physical stock (`computeStockPosition`'s
+  `inStock`: allocated-but-undispatched stock is still on the shelf) and is
+  re-written when each line is counted, so "Apply corrections" adjusts by the
+  count against stock at that moment — movements since are kept.
 
 **Important convention:** when adding a column to an existing tab, always
 append it to the END of that tab's `headers` array in `setup.html` — never

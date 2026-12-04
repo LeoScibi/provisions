@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -94,7 +94,7 @@
 <script src="js/searchable-select.js?v=2"></script>
 <script src="js/stock-calc.js?v=5"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/stock-lots.js?v=1"></script>
+<script src="js/stock-lots.js?v=2"></script>
 <script src="js/crud-page.js?v=24"></script>
 <script src="js/snippet.js?v=1"></script>
 <script>
@@ -186,6 +186,7 @@
   // filterable stat tiles (and Today's "short-dated" alert link).
   const anyLot = (codes, test) => stockLots.batches.some(b => codes.includes(b.code) && lotInStock(b) && test(b));
   const isShortDated = codes => stockByCode !== null && anyLot(codes, lotShortDated);
+  const isExpired = codes => stockByCode !== null && anyLot(codes, lotExpired);
   const isOnOffer = codes => stockByCode !== null && anyLot(codes, b => !!lotDiscount(b.code, b.batch));
 
   // ok / low (under the product's Reorder threshold) / out, or null while loading.
@@ -348,11 +349,13 @@
           const isShort = (pick) => { const m = mainSku(pick); return !!m && ['low', 'out'].includes(stockLevel(skuPick(m))?.state); };
           const short = stockByCode ? rows.filter(r => isShort(pick(r))).length : null;
           const dated = (pick) => isShortDated(groupStockCodes(pick)), offer = (pick) => isOnOffer(groupStockCodes(pick));
+          const expired = (pick) => isExpired(groupStockCodes(pick));
           const count = test => stockByCode ? String(rows.filter(r => test(pick(r))).length) : '…';
           return [
             { l: 'Products', n: String(rows.length), u: `${skuCount} SKUs · ${cats.size} categories` },
             { l: 'Low or out of stock', n: short === null ? '…' : String(short), u: 'products', tone: short ? 'crit' : undefined, key: 'short', filter: isShort },
             { l: 'Short-dated', n: count(dated), u: `≤${STOCK_LOTS_SHORT_DAYS} days to BBE`, tone: count(dated) > 0 ? 'warn' : undefined, key: 'dated', filter: dated },
+            { l: 'Out of date', n: count(expired), u: 'past BBE, still on the shelf', tone: count(expired) > 0 ? 'crit' : undefined, key: 'expired', filter: expired },
             { l: 'On offer', n: count(offer), u: 'lot discounts', key: 'offer', filter: offer },
             { l: 'Needs attention', n: String(needsAttn), u: 'products', tone: needsAttn > 0 ? 'warn' : undefined, key: 'attention', filter: (pick) => groupBadges(pick).length > 0 }
           ];
@@ -728,6 +731,7 @@
             { l: 'Low or out of stock', n: short === null ? '…' : String(short), u: 'products', tone: short ? 'crit' : undefined, key: 'short', filter: isShort },
             { l: 'Average GP', n: avgGp === null ? '—' : `${avgGp.toFixed(1)}%`, u: 'at list' },
             { l: 'Short-dated', n: stockByCode ? String(rows.filter(r => isShortDated([pick(r)('Product code')])).length) : '…', u: `≤${STOCK_LOTS_SHORT_DAYS} days to BBE`, key: 'dated', filter: (pick) => isShortDated([pick('Product code')]) },
+            { l: 'Out of date', n: stockByCode ? String(rows.filter(r => isExpired([pick(r)('Product code')])).length) : '…', u: 'past BBE', key: 'expired', filter: (pick) => isExpired([pick('Product code')]) },
             { l: 'Needs attention', n: String(needsAttn), u: 'records', tone: needsAttn > 0 ? 'warn' : undefined, key: 'attention', filter: (pick) => rowBadges(pick).length > 0 }
           ];
         },
@@ -744,7 +748,7 @@
     groupsTable = initGroupsTable();
 
     loadStock().then(() => { products.then(p => p.rerender()); groupsTable.then(g => g.rerender()); openStockTab?.(); });
-    // ?filter=short|dated|offer (Today's alert chips) turns on that stat tile.
+    // ?filter=short|dated|expired|offer (Today's alert chips) turns on that stat tile.
     const startFilter = new URLSearchParams(location.search).get('filter');
     if (startFilter) { setView('products'); groupsTable.then(g => g.filterStat(startFilter)); }
     loadPrices(getStoredConfig().spreadsheetId).then(rows => { priceRows = rows; openGroupSkus?.(); });

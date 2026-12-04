@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -133,6 +133,7 @@
 <script src="js/shell.js?v=17"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
+<script src="js/stock-calc.js?v=5"></script>
 <script>
   let token = null;
   let stockTake = null;   // { rowNumber, obj } from StockTakes, or null if none in progress
@@ -146,6 +147,8 @@
   let searchTerm = '';
   let editingLine = null; // rowNumber currently mid-inline-edit, or null
   let rapidQueue = [];
+  let physical = {};      // Product code -> qty physically on the shelf now (loadPhysicalStock)
+  let stockLoadedAt = 0;
   let rapidIdx = 0;
 
   const statusEl = document.getElementById('status');
@@ -228,10 +231,9 @@
       const active = stockTakes.find(r => r.obj.STATUS === 'In Progress');
       if (active) {
         stockTake = active;
-        const [lineRows, deliveryRows, allocationRows] = await Promise.all([
+        const [lineRows, { deliveryRows, allocationRows }] = await Promise.all([
           sheetsGet(cfg.spreadsheetId, 'StockTakeLines!A:Z', token),
-          sheetsGet(cfg.spreadsheetId, 'Deliveries!A:Z', token),
-          sheetsGet(cfg.spreadsheetId, 'Allocations!A:Z', token)
+          loadPhysicalStock(cfg)
         ]);
         lines = toRowObjects(lineRows).filter(l => l.obj['STOCK TAKE ID'] === active.obj.ID);
         lotsByProduct = computeLotsByProduct(deliveryRows, allocationRows);
@@ -249,6 +251,30 @@
     } catch (err) {
       setStatus('Error loading: ' + err.message, 'error');
     }
+  }
+
+  // What's physically on the shelf per product: computeStockPosition()'s
+  // inStock — deliveries minus dispatched orders, waste and adjustments.
+  // Stock allocated to orders that haven't gone out is still here, so it's
+  // counted; a PO reservation isn't (it hasn't arrived).
+  async function loadPhysicalStock(cfg) {
+    const [deliveryRows, allocationRows, orderRows, lineRows] = await Promise.all(
+      ['Deliveries!A:Z', 'Allocations!A:Z', 'Orders!A:AZ', 'OrderLines!A:AZ'].map(r => sheetsGet(cfg.spreadsheetId, r, token)));
+    const orders = toObjects(orderRows), orderLines = toObjects(lineRows);
+    const pos = computeStockPosition({ deliveries: toObjects(deliveryRows), allocations: toObjects(allocationRows), orders, orderLines, purchaseOrders: [], poLines: [] });
+    physical = {};
+    Object.entries(pos).forEach(([code, p]) => { physical[code] = p.inStock; });
+    stockLoadedAt = Date.now();
+    return { deliveryRows, allocationRows, orders, orderLines };
+  }
+
+  // The system qty a count is compared with is the stock at the moment it's
+  // counted (re-read if the figures are over 10 minutes old), not when the
+  // take was started — so deliveries and orders between starting and
+  // finishing a take are never counted twice when corrections are applied.
+  async function systemQtyNow(cfg, code) {
+    if (Date.now() - stockLoadedAt > 10 * 60e3) await loadPhysicalStock(cfg);
+    return (physical[code] || 0).toFixed(2);
   }
 
   // Remaining stock per product, broken down by batch/lot (Deliveries minus
@@ -363,17 +389,8 @@
     if (!confirm('Start a new stock take? This snapshots current system quantities for every active product.')) return;
     setStatus('Computing current stock levels...');
     try {
-      const [deliveryRows, allocationRows] = await Promise.all([
-        sheetsGet(cfg.spreadsheetId, 'Deliveries!A:Z', token),
-        sheetsGet(cfg.spreadsheetId, 'Allocations!A:Z', token)
-      ]);
-      const onHand = {};
-      toObjects(deliveryRows).forEach(d => {
-        onHand[d['PRODUCT CODE']] = (onHand[d['PRODUCT CODE']] || 0) + (parseFloat(d['QTY RECEIVED']) || 0);
-      });
-      toObjects(allocationRows).forEach(a => {
-        onHand[a['PRODUCT CODE']] = (onHand[a['PRODUCT CODE']] || 0) - (parseFloat(a['QTY ALLOCATED']) || 0);
-      });
+      await loadPhysicalStock(cfg);
+      const onHand = physical;
 
       const activeProducts = products.filter(p => (p.Active || '').toUpperCase() === 'YES');
       if (!activeProducts.length) { setStatus('No active products to count — check Products first.', 'error'); return; }
@@ -401,7 +418,7 @@
   }
 
   async function completeStockTake() {
-    if (!confirm(`Mark ${stockTake.obj.ID} as complete? This applies every counted item's variance to stock (adding what's over, removing what's short from the oldest lots first), then closes the take. You can still review it under Past stock takes afterwards.`)) return;
+    if (!confirm(`Mark ${stockTake.obj.ID} as complete? This applies every counted item's variance — the count against what the system showed when it was counted — to stock (adding what's over, removing what's short from the oldest lots first), then closes the take. You can still review it under Past stock takes afterwards.`)) return;
     const cfg = await ensureAuth();
     if (!cfg) return;
     setStatus('Applying corrections...');
@@ -429,11 +446,8 @@
       .filter(v => Math.abs(v.variance) > 0.0001);
     if (!variances.length) return 'No corrections needed — every counted item matched.';
 
-    const [deliveryRows, allocationRows] = await Promise.all([
-      sheetsGet(cfg.spreadsheetId, 'Deliveries!A:Z', token),
-      sheetsGet(cfg.spreadsheetId, 'Allocations!A:Z', token)
-    ]);
-    const fefoBatches = computeFefoBatches(deliveryRows, allocationRows);
+    const { deliveryRows, allocationRows, orders, orderLines } = await loadPhysicalStock(cfg);
+    const fefoBatches = computeFefoBatches(deliveryRows, allocationRows, orders, orderLines);
     let delBase = deliveryRows.length ? deliveryRows : [['ID']];
     let alloBase = allocationRows.length ? allocationRows : [['ID']];
 
@@ -481,7 +495,13 @@
   // shortfall should come out of the stock that would go off soonest, same
   // logic orders.html uses when allocating stock to an order line. Mutates
   // each batch's `remaining` in place as applyStockTakeCorrections spends it.
-  function computeFefoBatches(deliveryRows, allocationRows) {
+  // Lots are what's physically left in each (as loadPhysicalStock): only
+  // dispatched orders, waste and adjustments have taken stock off the shelf.
+  function computeFefoBatches(deliveryRows, allocationRows, orders, orderLines) {
+    const statusByOrder = {}, orderByLine = {};
+    orders.forEach(o => { statusByOrder[o.ID] = o.STATUS; });
+    orderLines.forEach(l => { orderByLine[l.ID] = l['ORDER ID']; });
+    const gone = a => !a['PO LINE ID'] && (a['ORDER LINE ID'] === 'ADJUSTMENT' || statusByOrder[orderByLine[a['ORDER LINE ID']]] === 'Dispatched');
     const deliveries = toObjects(deliveryRows);
     const allocations = toObjects(allocationRows);
     const key = (code, batch) => `${code}${batch}`;
@@ -494,7 +514,7 @@
     });
     allocations.forEach(a => {
       const k = key(a['PRODUCT CODE'], a['BATCH/LOT NUMBER']);
-      if (batches[k]) batches[k].allocated += parseFloat(a['QTY ALLOCATED']) || 0;
+      if (batches[k] && gone(a)) batches[k].allocated += parseFloat(a['QTY ALLOCATED']) || 0;
     });
     const byProduct = {};
     Object.values(batches).forEach(b => {
@@ -615,7 +635,13 @@
       const cfg = await ensureAuth();
       if (!cfg) { renderTable(); return; }
       try {
-        await sheetsUpdateRange(cfg.spreadsheetId, `StockTakeLines!E${rowNumber}:G${rowNumber}`, [[value, line.obj.UNIT, value === '' ? '' : todayIso()]], token, 'USER_ENTERED');
+        if (value === '') {
+          await sheetsUpdateRange(cfg.spreadsheetId, `StockTakeLines!E${rowNumber}:G${rowNumber}`, [['', line.obj.UNIT, '']], token, 'USER_ENTERED');
+        } else {
+          const sys = await systemQtyNow(cfg, line.obj['PRODUCT CODE']);
+          await sheetsUpdateRange(cfg.spreadsheetId, `StockTakeLines!D${rowNumber}:G${rowNumber}`, [[sys, value, line.obj.UNIT, todayIso()]], token, 'USER_ENTERED');
+          line.obj['SYSTEM QTY'] = sys;
+        }
         line.obj['COUNTED QTY'] = value;
         line.obj['COUNTED AT'] = value === '' ? '' : todayIso();
         setStatus('Saved.', 'ok');
@@ -657,7 +683,8 @@
     const photoUrl = productPhoto(prod);
     if (photoUrl) { photo.src = photoUrl; photo.style.visibility = 'visible'; }
     else { photo.removeAttribute('src'); photo.style.visibility = 'hidden'; }
-    document.getElementById('rapidSystemQty').textContent = `${(parseFloat(line.obj['SYSTEM QTY']) || 0).toFixed(2)} ${unitLabel(line.obj.UNIT)}`;
+    const sysShown = stockLoadedAt ? (physical[line.obj['PRODUCT CODE']] || 0) : (parseFloat(line.obj['SYSTEM QTY']) || 0);
+    document.getElementById('rapidSystemQty').textContent = `${sysShown.toFixed(2)} ${unitLabel(line.obj.UNIT)}`;
     const input = document.getElementById('rapidInput');
     input.step = isWeight ? 'any' : '1';
     input.value = '';
@@ -688,7 +715,9 @@
     const cfg = await ensureAuth(setRapidStatus);
     if (!cfg) return;
     try {
-      await sheetsUpdateRange(cfg.spreadsheetId, `StockTakeLines!E${rowNumber}:G${rowNumber}`, [[value, line.obj.UNIT, todayIso()]], token, 'USER_ENTERED');
+      const sys = await systemQtyNow(cfg, line.obj['PRODUCT CODE']);
+      await sheetsUpdateRange(cfg.spreadsheetId, `StockTakeLines!D${rowNumber}:G${rowNumber}`, [[sys, value, line.obj.UNIT, todayIso()]], token, 'USER_ENTERED');
+      line.obj['SYSTEM QTY'] = sys;
       line.obj['COUNTED QTY'] = value;
       line.obj['COUNTED AT'] = todayIso();
       advanceRapid();

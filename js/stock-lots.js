@@ -63,7 +63,9 @@ function computeBatches(deliveries, allocations) {
 }
 
 const lotInStock = b => b.remaining > 0.0001;
-const lotShortDated = b => lotInStock(b) && stockLotsDaysUntil(b.bbe) !== null && stockLotsDaysUntil(b.bbe) <= STOCK_LOTS_SHORT_DAYS;
+// Short-dated: 0–21 days left. Past its best-before is "out of date", its own alert.
+const lotShortDated = b => lotInStock(b) && stockLotsDaysUntil(b.bbe) !== null && stockLotsDaysUntil(b.bbe) >= 0 && stockLotsDaysUntil(b.bbe) <= STOCK_LOTS_SHORT_DAYS;
+const lotExpired = b => lotInStock(b) && stockLotsDaysUntil(b.bbe) !== null && stockLotsDaysUntil(b.bbe) < 0;
 
 // Reads Deliveries, Allocations, LotHolds and LotDiscounts; registers the
 // discounts with js/pricing.js (alongside whatever else `pricing` holds).

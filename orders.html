@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=56">
+<link rel="stylesheet" href="css/style.css?v=57">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -56,7 +56,7 @@
 <dialog id="replaceDialog" class="sub-dialog"><form method="dialog" id="replaceForm"></form></dialog>
 <dialog id="lotPickDialog" class="sub-dialog"><form id="lotPickForm"></form></dialog>
 
-<dialog id="orderDialog">
+<dialog id="orderDialog" class="top-dialog">
   <form id="orderForm"></form>
 </dialog>
 
@@ -67,7 +67,7 @@
 <script src="js/stock-calc.js?v=5"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/pricing.js?v=8"></script>
-<script src="js/cuts.js?v=1"></script>
+<script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/dialog-guard.js?v=1"></script>
 <script src="js/searchable-select.js?v=2"></script>
@@ -309,7 +309,7 @@
   const STAGE_ACTIONS = {
     New: day => [['Allocate on each order', null]],
     Allocated: day => [['Picking list', `picking.html${day}`], ['Cutting list', `cutting-list.html${day}`]],
-    Picked: () => [['Weigh cuts', 'cutting.html']],
+    Picked: day => [['Weigh cuts', `cutting.html${day}`]],
     Cut: day => [['Packing slips', `lists.html${day}`]],
     Packed: day => [['Day sheet', `day-sheet.html${day}`], ['Delivery notes', `lists.html${day}`]],
     Dispatched: day => [['Export to Xero', `lists.html${day}`]]
@@ -688,8 +688,13 @@
     const dateInput = form.querySelector('#ord_deliveryDate');
     const previousDate = dateInput.value;
     dateInput.value = isoLocal(date);
-    if (previousDate && previousDate !== dateInput.value) repickForDate(dateInput.value);
-    if (previousDate !== dateInput.value) renderOrderTotal(); // prices can change by date
+    // Lots, offers, prices and "days left" all depend on the delivery date —
+    // including the first time it's set, after the lines and the product
+    // list were first drawn (an edited order's would otherwise count from today).
+    if (previousDate !== dateInput.value) {
+      if (previousDate) repickForDate(dateInput.value); else renderOrderSummary();
+      renderProductPicker();
+    }
     // Keep one "Requested delivery:" line in the notes while a specific day is picked.
     const notesEl = form.querySelector('#ord_notes');
     const rest = notesEl.value.split('\n').filter(l => !l.startsWith(REQUESTED_PREFIX));
@@ -905,15 +910,17 @@
       unpriced ? `${unpriced} item(s) with no price` : ''].filter(Boolean).join(' · ');
 
     // The upsell bar: only while a threshold beats what they'd get anyway.
+    // Shown before a customer is picked too (at Standard prices); picking one
+    // re-checks it against their price list and own discount.
     const bar = form.querySelector('#ord_discBar');
     const weighed = lines.some(l => { const p = productOf(l.code); return p && p['Pricing basis'] === 'Per kg' && l.unit !== 'kg'; });
     const est = weighed ? ' <span class="od-est" title="Cut cheese is billed on its weighed kilos, so the invoice re-checks this">est.</span>' : '';
-    if (c && subtotal > 0 && disc.next) {
+    if (subtotal > 0 && disc.next) {
       const fill = Math.min(100, subtotal / disc.next.threshold * 100);
       bar.innerHTML = `<div class="od-track"><div class="od-fill" style="width:${fill.toFixed(1)}%"></div></div>
         <div class="od-t"><strong>${gbpShort(disc.next.gap)} more</strong> for ${disc.next.pct}% off the whole order${est}</div>`;
       bar.hidden = false;
-    } else if (c && disc.source === 'order') {
+    } else if (disc.source === 'order') {
       bar.innerHTML = `<div class="od-track"><div class="od-fill done" style="width:100%"></div></div>
         <div class="od-t"><strong>${disc.pct}% order discount</strong> — saves ${gbp(subtotal - total)}${est}</div>`;
       bar.hidden = false;
@@ -1533,6 +1540,9 @@
     editing = null;
     draftLines = [];
     const lines = orderLinesData.filter(l => l.obj['ORDER ID'] === order.obj.ID);
+    // A dispatched order has gone (and may be invoiced): its lines, lots and
+    // the order itself can't be changed until the status is moved back.
+    const locked = order.obj.STATUS === 'Dispatched';
 
     form.innerHTML = `
       <div class="dlg-h">
@@ -1553,11 +1563,12 @@
         </div>
         ${order.obj.NOTES ? `<div class="field"><label>Notes</label><div>${escapeHtml(order.obj.NOTES)}</div></div>` : ''}
 
+        ${locked ? `<div class="note info">Dispatched — it has left and may already be invoiced, so it can't be changed. Set the status back to edit it.</div>` : `
         <div class="alloc-bar">
           <span class="alloc-summary">${escapeHtml(allocSummary(lines))}</span>
           <button type="button" class="btn sm" id="ord_allocAllBtn"${canAllocateAll(lines) ? '' : ' disabled'} title="Allocate every line from the earliest best-before first, as far as stock allows">Allocate all</button>
-        </div>
-        <table class="form" id="ord_viewLinesTable">
+        </div>`}
+        <table class="form${locked ? ' locked' : ''}" id="ord_viewLinesTable">
           <thead><tr><th>Product</th><th class="num">Ordered</th><th class="num">Available</th><th class="num">Allocated</th><th>Status</th><th></th></tr></thead>
           <tbody>${lines.length ? lines.map(l => renderLineRow(l)).join('') : `<tr><td colspan="6" class="empty" style="padding:12px;">No items on this order.</td></tr>`}</tbody>
         </table>
@@ -1565,9 +1576,9 @@
         <div id="orderDlgStatus" class="mono" style="margin-top:10px; font-size:12.5px; color:var(--steel);"></div>
       </div>
       <div class="dlg-f">
-        <button type="button" class="btn danger" data-delete-order>Delete order</button>
+        ${locked ? '' : '<button type="button" class="btn danger" data-delete-order>Delete order</button>'}
         <button type="button" class="btn ghost" data-cancel>Close</button>
-        <button type="button" class="btn" data-edit-order>Edit order</button>
+        ${locked ? '' : '<button type="button" class="btn" data-edit-order>Edit order</button>'}
       </div>
     `;
 
@@ -1578,6 +1589,7 @@
     form.oninput = null;
     form.onclick = (e) => {
       if (e.target.closest('[data-cancel]')) { guard.guardedClose(); return; }
+      if (locked) return;
       if (e.target.closest('[data-delete-order]')) { handleDeleteOrder(order); return; }
       if (e.target.closest('[data-edit-order]')) { renderNewOrderForm(order); return; }
       if (e.target.closest('#ord_allocAllBtn')) { handleAllocateAll(order); return; }
@@ -1622,7 +1634,12 @@
   const allocatedFor = lineId => allocationsData.filter(a => a.obj['ORDER LINE ID'] === lineId)
     .reduce((s, a) => s + (parseFloat(a.obj['QTY ALLOCATED']) || 0), 0);
   const outstandingFor = l => Math.max(0, roundQty(lineNeed(l) - allocatedFor(l.ID)));
-  const freeStock = code => roundQty(computeAvailableBatches(code).reduce((s, b) => s + b.remaining, 0));
+  // Free stock that's still in date on `date` (the delivery date) — what
+  // autoAllocate and the lot pickers can actually use; expiredStock is the
+  // rest, still on the shelf but past its best-before by then.
+  const usableOn = (b, date) => !b.bbe || !date || b.bbe >= date;
+  const freeStock = (code, date = '') => roundQty(computeAvailableBatches(code).filter(b => usableOn(b, date)).reduce((s, b) => s + b.remaining, 0));
+  const expiredStock = (code, date) => date ? roundQty(computeAvailableBatches(code).filter(b => !usableOn(b, date)).reduce((s, b) => s + b.remaining, 0)) : 0;
   const fmtQty = (n, unit) => qtyUnit(roundQty(n), unit);
 
   function allocSummary(lines) {
@@ -1632,7 +1649,7 @@
   }
   const canAllocateAll = lines => lines.some(l => {
     const src = stockSource(l.obj['PRODUCT CODE']);
-    return outstandingFor(l.obj) > 0.0001 && (freeStock(src.code) > 0.0001 || incomingPool(src.code, currentOrderDate(l.obj)).length);
+    return outstandingFor(l.obj) > 0.0001 && (freeStock(src.code, currentOrderDate(l.obj)) > 0.0001 || incomingPool(src.code, currentOrderDate(l.obj)).length);
   });
   const currentOrderDate = l => ordersData.find(r => r.obj.ID === l['ORDER ID'])?.obj['DELIVERY DATE'] || '';
 
@@ -1661,7 +1678,8 @@
     }
     const allocated = allocatedFor(l.ID);
     const outstanding = outstandingFor(l);
-    const free = freeStock(src.code);
+    const free = freeStock(src.code, currentOrderDate(l));
+    const expired = expiredStock(src.code, currentOrderDate(l));
     const incoming = incomingPool(src.code, currentOrderDate(l));
     const incomingFree = roundQty(incoming.reduce((s, x) => s + x.remaining, 0));
     const ready = outstanding <= 0.0001;
@@ -1669,14 +1687,19 @@
     const reservations = allocationsData.filter(a => a.obj['ORDER LINE ID'] === l.ID && a.obj['PO LINE ID']);
     const reservedNote = reservations.length ? `<div class="reserved-note">${reservations.map(a => { const i = poLineInfo(a.obj['PO LINE ID']); return `Reserved ${escapeHtml(fmtQty(parseFloat(a.obj['QTY ALLOCATED']) || 0, unit))} · ${escapeHtml(i.poId)}${i.due ? ' due ' + escapeHtml(fmtDateShort(i.due)) : ''}`; }).join('<br>')}</div>` : '';
     const heldAllocs = allocationsData.filter(a => a.obj['ORDER LINE ID'] === l.ID && !a.obj['PO LINE ID'] && lotHold(a.obj['PRODUCT CODE'], a.obj['BATCH/LOT NUMBER']));
-    const heldNote = heldAllocs.length ? `<div class="held-note">Lot on hold: ${[...new Set(heldAllocs.map(a => a.obj['BATCH/LOT NUMBER']))].map(escapeHtml).join(', ')} — remove it under Lots and allocate another</div>` : '';
+    // Allocated lots on offer for this delivery: the discount the invoice line gets.
+    const offerLots = [...new Map(allocationsData.filter(a => a.obj['ORDER LINE ID'] === l.ID && !a.obj['PO LINE ID'])
+      .map(a => [a.obj['BATCH/LOT NUMBER'], lotDiscount(a.obj['PRODUCT CODE'], a.obj['BATCH/LOT NUMBER'], currentOrderDate(l))])
+      .filter(([, d]) => d)).entries()];
+    const offerNote = offerLots.length ? `<div class="reserved-note">${offerLots.map(([lot, d]) => `Lot ${escapeHtml(lot)} ${lotOffTag(d)}`).join('<br>')}</div>` : '';
+    const heldNote = heldAllocs.length ? `<div class="held-note">Lot on hold: ${[...new Set(heldAllocs.map(a => a.obj['BATCH/LOT NUMBER']))].map(escapeHtml).join(', ')} — ${ordersData.find(r => r.obj.ID === l['ORDER ID'])?.obj.STATUS === 'Dispatched' ? 'already sent: see the recall' : 'remove it under Lots and allocate another'}</div>` : '';
     const statusBadge = heldAllocs.length ? lotHoldTag(lotHold(heldAllocs[0].obj['PRODUCT CODE'], heldAllocs[0].obj['BATCH/LOT NUMBER'])) : ready ? (reservations.length ? '<span class="tag t-chill" title="Partly or fully held on stock still arriving">Reserved</span>' : '<span class="tag t-ok">Ready</span>')
       : (allocated > 0 ? '<span class="tag t-warn">Partial</span>' : '<span class="tag t-crit">Unallocated</span>');
     return `
       <tr>
-        <td>${nameCell}${reservedNote}${heldNote}</td>
+        <td>${nameCell}${reservedNote}${offerNote}${heldNote}</td>
         <td class="num">${isMultiple(ordered, fixedPiece(code, l.UNIT)) ? `${escapeHtml(fmtAmount(ordered, 'kg', fixedPiece(code, l.UNIT)))}<div class="incoming-note">${escapeHtml(fmtQty(ordered, 'kg'))}</div>` : `${ordered} ${unitLabel(l.UNIT)}`}</td>
-        <td class="num ${short ? 'neg' : ''}" title="${short ? 'Not enough free stock, on the shelf or arriving in time, to fill this line' : (src.cut ? `Free kilos of ${src.code} not yet allocated to any order` : 'Free stock not yet allocated to any order')}">${escapeHtml(fmtQty(free, unit))}${incomingFree > 0 ? `<div class="incoming-note">+${escapeHtml(fmtQty(incomingFree, unit))} due</div>` : ''}</td>
+        <td class="num ${short ? 'neg' : ''}" title="${short ? 'Not enough free stock, on the shelf or arriving in time, to fill this line' : (src.cut ? `Free kilos of ${src.code} not yet allocated to any order` : 'Free stock not yet allocated to any order')}">${escapeHtml(fmtQty(free, unit))}${incomingFree > 0 ? `<div class="incoming-note">+${escapeHtml(fmtQty(incomingFree, unit))} due</div>` : ''}${expired > 0 ? `<div class="incoming-note neg" title="On the shelf but past its best-before by the delivery date, so it can't be sent">${escapeHtml(fmtQty(expired, unit))} out of date</div>` : ''}</td>
         <td class="num">${escapeHtml(fmtQty(allocated, unit))}</td>
         <td>${statusBadge}</td>
         <td class="line-actions">
@@ -1960,7 +1983,7 @@
     const current = productOf(code) || {};
     let chosen = null;
     const candidates = products.filter(p => (p.Active || 'Yes') !== 'No' && p['Product code'] !== code && !p['Cut from (code)'])
-      .map(p => ({ p, free: freeStock(p['Product code']), same: (p['Group ID'] && p['Group ID'] === current['Group ID']) || p.Category === current.Category }));
+      .map(p => ({ p, free: freeStock(p['Product code'], currentOrderDate(l)), same: (p['Group ID'] && p['Group ID'] === current['Group ID']) || p.Category === current.Category }));
     replaceForm.innerHTML = `
       <div class="dlg-h">
         <div>
@@ -2218,8 +2241,10 @@
     setDlgStatus('Updating status...');
     try {
       await sheetsUpdateRange(cfg.spreadsheetId, `Orders!E${order.rowNumber}:E${order.rowNumber}`, [[newStatus]], token, 'USER_ENTERED');
+      const wasLocked = order.obj.STATUS === 'Dispatched';
       order.obj.STATUS = newStatus;
       renderTable();
+      if (wasLocked !== (newStatus === 'Dispatched')) renderViewForm(order);
       setDlgStatus('Status updated.', 'ok');
     } catch (err) {
       setDlgStatus('Error: ' + err.message, 'error');
