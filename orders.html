@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=57">
+<link rel="stylesheet" href="css/style.css?v=58">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -62,7 +62,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=17"></script>
+<script src="js/shell.js?v=18"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/stock-calc.js?v=5"></script>
 <script src="js/product-ui.js?v=5"></script>
@@ -308,9 +308,9 @@
   })();
   const STAGE_ACTIONS = {
     New: day => [['Allocate on each order', null]],
-    Allocated: day => [['Picking list', `picking.html${day}`], ['Cutting list', `cutting-list.html${day}`]],
-    Picked: day => [['Weigh cuts', `cutting.html${day}`]],
-    Cut: day => [['Packing slips', `lists.html${day}`]],
+    Allocated: day => [['Pick', `pick-pack.html${day ? day + '&' : '?'}mode=pick`], ['Picking list', `picking.html${day}`], ['Cutting list', `cutting-list.html${day}`]],
+    Picked: day => [['Weigh cuts', `cutting.html${day}`], ['Pack', `pick-pack.html${day ? day + '&' : '?'}mode=pack`]],
+    Cut: day => [['Pack', `pick-pack.html${day ? day + '&' : '?'}mode=pack`], ['Packing slips', `lists.html${day}`]],
     Packed: day => [['Day sheet', `day-sheet.html${day}`], ['Delivery notes', `lists.html${day}`]],
     Dispatched: day => [['Export to Xero', `lists.html${day}`]]
   };

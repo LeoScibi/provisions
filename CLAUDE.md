@@ -25,7 +25,7 @@ models, sheet schemas, or conventions between the two.
   the top bar nav (pages only carry an empty `<header id="topbar">`; add a
   new page to its `NAV` list, under one of its five sections — Today, Orders,
   Stock, Buying, Reports; a section's pages show as tabs under the bar, and
-  pages marked `'warehouse'` (cutting, weighing, picking, packing, day sheet)
+  pages marked `'warehouse'` (pick & pack, cutting, weighing, picking, packing, day sheet)
   only get a tab while open, being reached from the Orders pipeline and
   Today instead), the Ctrl/⌘K search (pages, plus open an order/PO/lot by
   ID), + New order (`orders.html?new=1`), the account menu (Setup and Sign out live
@@ -67,7 +67,17 @@ models, sheet schemas, or conventions between the two.
   relies on (delete highest row index first within a sheet, since deleting
   a row shifts every later row's index down).
 
-- **Warehouse lists share `js/lists-data.js`:** `cutting-list.html`,
+- **Pick & pack on a phone** (`pick-pack.html?mode=pick|pack&day=`): one
+  delivery day's orders, one order at a time, each line a big tap that ticks
+  it — saved straight away in OrderLines `PICKED` / `PACKED` ("YYYY-MM-DD
+  HH:MM · Name"; this phone's localStorage until Setup adds the columns).
+  Pick lists only lines without a `weighSource` (cheese comes off the bench);
+  "Mark picked" once all are ticked (`statusAfterPick()`). Pack lists every
+  line with weights and a box stepper (BOXES); "Mark packed" needs every tick,
+  a box count and no `packBlocker()`. Today's phone tiles and the pipeline
+  link here; picking.html / lists.html stay the printed lists.
+
+- **Warehouse lists share `js/lists-data.js`:** `pick-pack.html`, `cutting-list.html`,
   `picking.html`, `lists.html` (Packing) and `day-sheet.html` all load through
   `loadListsData()` into the global `data`, and use its week/day picker
   (`initWeekPicker`, `weekOrders`, `dayFilter`) and per-order helpers
@@ -351,6 +361,8 @@ orders.html                          Pipeline board (a column per status, one de
                                      place orders, allocate stock (?day=, ?new=1)
 day-sheet.html                       One delivery day on A4: 3 x 4 grid of customer
                                      cards (12 a page), each listing what they ordered
+pick-pack.html                       Pick, then pack, one order at a time on a phone:
+                                     tick each line, box count, mark picked / packed
 cutting-list.html                    Week's cut-to-order portions, wheel by wheel
 cutting.html                         Weigh each cut piece, record waste (phone-first)
 picking.html                         Week's whole items product by product / lot by

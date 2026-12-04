@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provisions — Pick &amp; pack</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css?v=58">
+<link rel="icon" type="image/png" href="img/favicon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="img/icon-192.png">
+<meta name="theme-color" content="#2C3A57">
+</head>
+<body>
+<header class="topbar" id="topbar"></header>
+<main>
+  <div id="signedOutNotice" class="note" style="display:none;">
+    Not signed in — go to the <a href="index.html" style="color:inherit; text-decoration:underline;">Dashboard</a> to sign in. Your session will carry over here.
+  </div>
+  <div id="ppCard" style="display:none;">
+    <div id="out"></div>
+    <div id="status" class="mono" style="margin-top:10px; font-size:12.5px; color:var(--steel);"></div>
+  </div>
+</main>
+
+<script src="js/config.js?v=5"></script>
+<script src="js/sheets.js?v=6"></script>
+<script src="js/shell.js?v=18"></script>
+<script src="js/util.js?v=3"></script>
+<script src="js/product-ui.js?v=5"></script>
+<script src="js/cuts.js?v=2"></script>
+<script src="js/lot-holds.js?v=1"></script>
+<script src="js/lists-data.js?v=8"></script>
+<script>
+  // Pick & pack on a phone: one delivery day's orders, one order at a time,
+  // each line ticked as it goes in the basket (Pick) or the box (Pack). A
+  // tick is saved on the line straight away (OrderLines PICKED / PACKED), so
+  // another phone sees it; "Mark picked" / "Mark packed" move the order on.
+  // Pick covers whole items only — cheese comes off the cutting bench
+  // (weighSource in js/cuts.js) — and Pack is every line, with the box count.
+  // The printed lists stay on picking.html and lists.html.
+  let token = null;
+  const params = new URLSearchParams(location.search);
+  let mode = params.get('mode') === 'pack' ? 'pack' : 'pick';
+  let day = /^\d{4}-\d{2}-\d{2}$/.test(params.get('day') || '') ? params.get('day') : '';
+  let openId = params.get('order') || '';
+  const out = document.getElementById('out');
+  const sid = () => getStoredConfig().spreadsheetId;
+
+  function setStatus(msg, kind) {
+    const el = document.getElementById('status');
+    el.textContent = msg;
+    el.style.color = kind === 'error' ? 'var(--crit)' : kind === 'ok' ? 'var(--ok)' : 'var(--steel)';
+  }
+  function requireAuth() {
+    const cfg = getStoredConfig();
+    token = tryResumeSession();
+    const ok = !!(token && cfg.spreadsheetId);
+    document.getElementById('signedOutNotice').style.display = ok ? 'none' : 'block';
+    document.getElementById('ppCard').style.display = ok ? 'block' : 'none';
+    return ok;
+  }
+
+  async function load() {
+    if (!requireAuth()) return;
+    setStatus('Loading...');
+    try {
+      data = await loadListsData(sid(), token);
+      if (!day) day = defaultDay();
+      setStatus('');
+      render();
+    } catch (err) {
+      setStatus('Error loading: ' + err.message, 'error');
+    }
+  }
+
+  // ---- what's on the day ----
+
+  const localIso = (d = new Date()) => localStamp(d).slice(0, 10);
+  const linesOf = o => data.lines.filter(l => l['ORDER ID'] === o.ID);
+  const isPickLine = l => !weighSource(l, data.productByCode);
+  const dayOrders = () => data.orders.filter(o => o.STATUS !== 'Dispatched' && o['DELIVERY DATE']);
+
+  // The next delivery day with orders still to go out (today counts), else
+  // the latest one there is.
+  function defaultDay() {
+    const today = localIso();
+    const dates = [...new Set(dayOrders().map(o => o['DELIVERY DATE']))].sort();
+    return dates.find(d => d >= today) || dates[dates.length - 1] || today;
+  }
+
+  // Pick: orders with whole items on them. Pack: every order not dispatched.
+  // In packing order (Out of London, then London by drop).
+  function ordersFor(d) {
+    const orders = packingOrder(dayOrders().filter(o => o['DELIVERY DATE'] === d));
+    return mode === 'pick' ? orders.filter(o => orderNeedsPick(linesOf(o), data.productByCode)) : orders;
+  }
+
+  const pickedPast = o => ['Picked', 'Cut', 'Packed'].includes(o.STATUS);
+  const orderDone = o => mode === 'pick' ? pickedPast(o) : o.STATUS === 'Packed';
+  const tickLines = o => mode === 'pick' ? linesOf(o).filter(isPickLine) : linesOf(o);
+
+  // ---- ticks: on the line in the sheet, or this phone until Setup adds the columns ----
+
+  const FIELD = { pick: 'PICKED', pack: 'PACKED' };
+  const colFor = kind => kind === 'pick' ? data.pickedCol : data.packedCol;
+  const localKey = (kind, line) => `provisions_${kind}_${line.ID}`;
+  function tickOf(line, kind = mode) {
+    if (colFor(kind)) return line[FIELD[kind]] || '';
+    try { return localStorage.getItem(localKey(kind, line)) || ''; } catch (e) { return ''; }
+  }
+  const who = () => { const u = getStoredUserInfo(); return u.name || u.email || ''; };
+
+  async function toggleTick(line) {
+    const kind = mode, field = FIELD[kind], col = colFor(kind);
+    const prev = tickOf(line, kind);
+    const val = prev ? '' : [localStamp(), who()].filter(Boolean).join(' · ');
+    if (!col) {
+      try { if (val) localStorage.setItem(localKey(kind, line), val); else localStorage.removeItem(localKey(kind, line)); } catch (e) {}
+      render();
+      return;
+    }
+    line[field] = val;
+    render();
+    try {
+      await sheetsUpdateRange(sid(), `OrderLines!${col}${line.rowNumber}`, [[val]], token);
+    } catch (err) {
+      line[field] = prev;
+      render();
+      showToast('Tick not saved: ' + err.message, 'error');
+    }
+  }
+
+  // ---- list of the day's orders ----
+
+  function render() {
+    history.replaceState(null, '', `pick-pack.html?mode=${mode}&day=${day}${openId ? '&order=' + encodeURIComponent(openId) : ''}`);
+    const order = openId && data.orders.find(o => o.ID === openId);
+    if (order) return renderOrder(order);
+    openId = '';
+    renderList();
+  }
+
+  function modeSwitchHtml() {
+    return `<div class="seg pp-mode" role="tablist" aria-label="Pick or pack">
+      <button type="button" class="seg-btn${mode === 'pick' ? ' on' : ''}" data-mode="pick" role="tab" aria-selected="${mode === 'pick'}">Pick</button>
+      <button type="button" class="seg-btn${mode === 'pack' ? ' on' : ''}" data-mode="pack" role="tab" aria-selected="${mode === 'pack'}">Pack</button>
+    </div>`;
+  }
+
+  function dayChipsHtml() {
+    const today = localIso();
+    const counts = {};
+    dayOrders().forEach(o => { counts[o['DELIVERY DATE']] = 0; });
+    Object.keys(counts).forEach(d => { counts[d] = ordersFor(d).filter(o => !orderDone(o)).length; });
+    if (!(day in counts)) counts[day] = 0;
+    const dates = Object.keys(counts).sort();
+    return `<div class="day-chips pp-days">${dates.map(d => `<button type="button" class="day-chip${d === day ? ' on' : ''}${d < today ? ' pp-late' : ''}" data-day="${d}" aria-pressed="${d === day}">${escapeHtml(d === today ? 'Today' : fmtDateShort(d))} <span>${counts[d]}</span></button>`).join('')}</div>`;
+  }
+
+  function orderProgress(o) {
+    const lines = tickLines(o);
+    return { done: lines.filter(l => tickOf(l)).length, total: lines.length };
+  }
+
+  function orderCardHtml(o) {
+    const p = orderProgress(o);
+    const lines = packLines(o);
+    const blocker = mode === 'pack' ? packBlocker(o) : '';
+    let right;
+    if (orderDone(o)) right = `<span class="tag t-ok">${mode === 'pick' ? 'Picked' : 'Packed'}</span>${mode === 'pack' && o.BOXES ? `<span class="muted">${escapeHtml(o.BOXES)} box${o.BOXES === '1' ? '' : 'es'}</span>` : ''}`;
+    else if (mode === 'pick' && o.STATUS === 'New') right = '<span class="tag t-warn">Short of stock</span>';
+    else if (blocker) right = `<span class="tag">${escapeHtml(blocker)}</span>`;
+    else right = `<span class="pp-count${p.done ? ' started' : ''}">${p.done}/${p.total}</span>`;
+    const held = lines.some(l => l.held);
+    return `
+      <button type="button" class="panel gi-po pp-order${orderDone(o) ? ' done' : ''}" data-open="${escapeHtml(o.ID)}">
+        <span class="gi-po-main">
+          <strong>${escapeHtml(o.CUSTOMER)}</strong>
+          <span class="muted"><span class="code">${escapeHtml(o.ID)}</span>${o._drop ? ` · drop ${o._drop}` : ` · ${escapeHtml(zoneOf(o) || 'no zone')}`} · ${p.total} line${p.total === 1 ? '' : 's'}${held ? ' · <span class="neg">lot on hold</span>' : ''}</span>
+        </span>
+        <span class="pp-right">${right}</span>
+      </button>`;
+  }
+
+  function renderList() {
+    const orders = ordersFor(day);
+    const done = orders.filter(orderDone).length;
+    const todo = orders.filter(o => !orderDone(o)), finished = orders.filter(orderDone);
+    const noCols = !colFor(mode);
+    out.innerHTML = `
+      <div class="pp-top">
+        <h2>${mode === 'pick' ? 'Pick' : 'Pack'}</h2>
+        ${modeSwitchHtml()}
+      </div>
+      ${dayChipsHtml()}
+      ${noCols ? `<div class="note">Ticks are only kept on this phone until <a href="setup.html" style="color:inherit;text-decoration:underline;">Setup</a> is re-run to add the PICKED and PACKED columns.</div>` : ''}
+      ${orders.length ? `
+        <div class="cut-progress" role="status">
+          <strong>${done} of ${orders.length}</strong> order${orders.length === 1 ? '' : 's'} ${mode === 'pick' ? 'picked' : 'packed'} for ${escapeHtml(fmtDateShort(day))}
+          <div class="cut-bar"><span style="width:${Math.round(done / orders.length * 100)}%"></span></div>
+        </div>
+        ${todo.map(orderCardHtml).join('')}
+        ${finished.length ? `<h4 class="zone-h">Done</h4>${finished.map(orderCardHtml).join('')}` : ''}`
+      : `<div class="empty" style="padding:24px;">Nothing to ${mode} for ${escapeHtml(fmtDateShort(day))}.</div>`}
+      <p class="muted pp-print">Printing instead? <a href="${mode === 'pick' ? 'picking.html' : 'lists.html'}?day=${day}">${mode === 'pick' ? 'Picking list' : 'Packing slips'}</a></p>`;
+    out.querySelector('.pp-days .on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }
+
+  // ---- one order ----
+
+  const STORAGE_RANK = s => ({ Frozen: 0, Chilled: 1, Ambient: 2 }[s] ?? 3);
+
+  function lineHtml(l, pl) {
+    const ticked = tickOf(l);
+    const lotsHtml = pl.lots.map(x => x.awaiting
+      ? `<span class="tag t-warn">Awaiting ${escapeHtml(x.awaiting)}</span>`
+      : `<span class="code">${escapeHtml(x.lot)}</span>${x.bbe ? ` <span class="muted">BB ${escapeHtml(fmtBbe(x.bbe))}</span>` : ''}${pl.lots.length > 1 ? ` <span class="muted">· ${escapeHtml(qtyUnit(Math.round(x.qty * 1000) / 1000, pl.unit))}</span>` : ''}${x.hold ? ' ' + lotHoldTag(x.hold) : ''}`).join('<br>');
+    const weighedHtml = pl.weighed ? `<span class="pp-weight">${pl.weighed.toFixed(2)} kg</span>` : '';
+    const storage = pl.product && pl.product.Storage;
+    const warn = pl.held ? 'Lot on hold — swap it on the order before it goes'
+      : pl.short ? 'Not all of this is allocated'
+      : (mode === 'pack' && weighSource(l, data.productByCode) && !pl.weighed) ? 'Not weighed yet' : '';
+    return `
+      <button type="button" class="pp-line${ticked ? ' done' : ''}${warn ? ' warn' : ''}" data-line="${escapeHtml(l.ID)}" aria-pressed="${!!ticked}">
+        <span class="pp-box" aria-hidden="true">${ticked ? '✓' : ''}</span>
+        ${productThumb(pl.product, 'xs')}
+        <span class="pp-main">
+          <span class="pp-name">${escapeHtml(pl.name)}</span>
+          <span class="pp-meta">${lotsHtml || '<span class="tag t-warn">No lot</span>'}${storage && mode === 'pick' ? ` <span class="tag">${escapeHtml(storage)}</span>` : ''}${pl.isCut ? ' <span class="tag t-chill">Cut piece</span>' : ''}</span>
+          ${pl.replaces ? `<span class="sl-replaces">replaces ${escapeHtml(pl.replaces)}</span>` : ''}
+          ${warn ? `<span class="pp-warn">${escapeHtml(warn)}</span>` : ''}
+        </span>
+        <span class="pp-qty">${escapeHtml(qtyUnit(pl.qty, pl.unit))}${weighedHtml}</span>
+      </button>`;
+  }
+
+  function renderOrder(o) {
+    const plById = Object.fromEntries(packLines(o).map(pl => [pl.id, pl]));
+    let lines = tickLines(o);
+    if (mode === 'pick') {
+      lines = lines.slice().sort((a, b) => {
+        const pa = plById[a.ID].product || {}, pb = plById[b.ID].product || {};
+        return STORAGE_RANK(pa.Storage) - STORAGE_RANK(pb.Storage) || plById[a.ID].name.localeCompare(plById[b.ID].name);
+      });
+    }
+    const p = orderProgress(o);
+    const allTicked = p.done === p.total && p.total > 0;
+    const cheese = mode === 'pick' ? linesOf(o).filter(l => !isPickLine(l)).length : 0;
+    const anyHeld = lines.some(l => plById[l.ID].held);
+    const cust = data.customerByName[o.CUSTOMER] || {};
+
+    let bar;
+    if (mode === 'pick') {
+      const why = pickedPast(o) ? '' : o.STATUS === 'New' ? 'Still short of stock — allocate it on the order first'
+        : anyHeld ? 'A lot is on hold — swap it on the order first'
+        : !allTicked ? `${p.total - p.done} still to tick` : '';
+      bar = pickedPast(o)
+        ? `<div class="pp-done"><span class="cp-tick">✓</span> Picked</div><button type="button" class="btn ghost gi-next" data-back>Back to the list</button>`
+        : `<button type="button" class="btn gi-next" id="ppFinish"${why ? ' disabled' : ''}>Mark picked</button>${why ? `<div class="muted pp-why">${escapeHtml(why)}</div>` : ''}`;
+    } else {
+      const boxes = parseInt(o.BOXES, 10) || 0;
+      const blocker = packBlocker(o);
+      const why = o.STATUS === 'Packed' ? '' : blocker ? blocker : anyHeld ? 'A lot is on hold — swap it on the order first'
+        : !allTicked ? `${p.total - p.done} still to tick` : !boxes ? 'How many boxes?' : '';
+      bar = `
+        <div class="pp-boxes">
+          <span>Boxes</span>
+          <button type="button" class="btn ghost" data-boxes="-1" aria-label="One box fewer"${boxes <= 0 ? ' disabled' : ''}>−</button>
+          <strong id="ppBoxCount">${boxes}</strong>
+          <button type="button" class="btn ghost" data-boxes="1" aria-label="One box more">+</button>
+        </div>
+        ${o.STATUS === 'Packed'
+          ? `<div class="pp-done"><span class="cp-tick">✓</span> Packed</div><a class="btn ghost gi-next" href="lists.html?day=${o['DELIVERY DATE']}">Print box labels</a><button type="button" class="btn ghost gi-next" data-back>Back to the list</button>`
+          : `<button type="button" class="btn gi-next" id="ppFinish"${why ? ' disabled' : ''}>Mark packed</button>${why ? `<div class="muted pp-why">${escapeHtml(why)}</div>` : ''}`}`;
+    }
+
+    out.innerHTML = `
+      <div class="gi-toolbar">
+        <button type="button" class="btn ghost sm" data-back>&larr; ${escapeHtml(fmtDateShort(day))}</button>
+        <a class="btn ghost sm" href="orders.html?open=${encodeURIComponent(o.ID)}">Open order</a>
+      </div>
+      <section class="panel pp-sheet">
+        <div class="cut-head" style="cursor:default;">
+          <span class="cut-title">
+            <strong>${escapeHtml(o.CUSTOMER)}</strong>
+            <span class="muted"><span class="code">${escapeHtml(o.ID)}</span> · ${mode === 'pick' ? 'pick' : 'pack'} · ${p.done} of ${p.total} ticked${o._drop ? ` · drop ${o._drop}` : ''}</span>
+            ${mode === 'pack' && cust['Delivery address'] ? `<span class="muted">${escapeHtml(cust['Delivery address'])}</span>` : ''}
+          </span>
+          ${zoneTag(zoneOf(o))}
+        </div>
+        ${o.NOTES ? `<div class="slip-notes">Note: ${escapeHtml(o.NOTES)}</div>` : ''}
+        ${lines.map(l => lineHtml(l, plById[l.ID])).join('') || '<div class="empty" style="padding:16px;">Nothing on this order.</div>'}
+      </section>
+      ${cheese ? `<p class="muted" style="font-size:13px;">Plus ${cheese} cheese line${cheese === 1 ? '' : 's'} from the <a href="cutting.html?day=${o['DELIVERY DATE']}">cutting bench</a> — they're ticked when packing.</p>` : ''}
+      <div class="gi-bar">${bar}</div>`;
+  }
+
+  // ---- finishing an order ----
+
+  let boxTimer = null;
+  function bumpBoxes(o, delta) {
+    if (!data.boxesCol) { showToast('Re-run Setup to add the BOXES column first.', 'error'); return; }
+    const n = Math.max(0, (parseInt(o.BOXES, 10) || 0) + delta);
+    o.BOXES = String(n);
+    render();
+    clearTimeout(boxTimer);
+    boxTimer = setTimeout(() => saveBoxes(o), 600);
+  }
+  async function saveBoxes(o) {
+    clearTimeout(boxTimer);
+    boxTimer = null;
+    try {
+      await sheetsUpdateRange(sid(), `Orders!${data.boxesCol}${o.rowNumber}`, [[parseInt(o.BOXES, 10) || 0]], token);
+    } catch (err) {
+      showToast('Box count not saved: ' + err.message, 'error');
+      throw err;
+    }
+  }
+
+  async function finish(o) {
+    const btn = document.getElementById('ppFinish');
+    btn.disabled = true;
+    try {
+      if (mode === 'pack' && boxTimer) await saveBoxes(o);
+      const status = mode === 'pick' ? statusAfterPick(o) : 'Packed';
+      await setOrderStatuses(sid(), [o], () => status);
+      showToast(`${o.CUSTOMER}: ${status === 'Cut' ? 'picked (cheese already weighed)' : status.toLowerCase()}`);
+      openId = '';
+      render();
+      window.scrollTo(0, 0);
+    } catch (err) {
+      btn.disabled = false;
+      setStatus('Not saved: ' + err.message, 'error');
+    }
+  }
+
+  // ---- wiring ----
+
+  out.addEventListener('click', e => {
+    const t = e.target;
+    const m = t.closest('[data-mode]');
+    if (m) { mode = m.dataset.mode; render(); return; }
+    const d = t.closest('[data-day]');
+    if (d) { day = d.dataset.day; render(); return; }
+    const open = t.closest('[data-open]');
+    if (open) { openId = open.dataset.open; render(); window.scrollTo(0, 0); return; }
+    if (t.closest('[data-back]')) {
+      const o = data.orders.find(x => x.ID === openId);
+      if (o && boxTimer) saveBoxes(o).catch(() => {});
+      openId = ''; render(); return;
+    }
+    const order = data.orders.find(x => x.ID === openId);
+    if (!order) return;
+    const line = t.closest('[data-line]');
+    if (line) { const l = data.lines.find(x => x.ID === line.dataset.line); if (l) toggleTick(l); return; }
+    const box = t.closest('[data-boxes]');
+    if (box) { bumpBoxes(order, parseInt(box.dataset.boxes, 10)); return; }
+    if (t.closest('#ppFinish')) finish(order);
+  });
+  window.addEventListener('load', load);
+  window.onRecordDialogClosed = load;
+</script>
+</body>
+</html>

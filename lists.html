@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=57">
+<link rel="stylesheet" href="css/style.css?v=58">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -36,6 +36,7 @@
       <button type="button" class="btn ghost sm" id="printNotesBtn">Print delivery notes</button>
       <button type="button" class="btn ghost sm" id="printLabelsBtn">Print box labels</button>
       <button type="button" class="btn ghost sm" id="xeroBtn">Export to Xero</button>
+      <a class="btn ghost sm" id="phoneLink" href="pick-pack.html?mode=pack">Pack on a phone</a>
       <button type="button" class="btn sm" id="dispatchAllBtn" style="display:none;"></button>
       <label class="toggle-label">
         <input type="checkbox" id="showAllToggle" style="width:auto;"> Show dispatched orders too
@@ -52,14 +53,14 @@
 </dialog>
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=17"></script>
+<script src="js/shell.js?v=18"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/pricing.js?v=8"></script>
 <script src="js/xero-export.js?v=8"></script>
-<script src="js/lists-data.js?v=7"></script>
+<script src="js/lists-data.js?v=8"></script>
 <script>
   // Packing: one slip per order in the order they're packed (Out of London,
   // then each day's London run in truck order), box counts, delivery notes,
@@ -99,6 +100,7 @@
   function renderLists() {
     const out = document.getElementById('listsOut');
     const { inWeek, undated } = weekOrders();
+    document.getElementById('phoneLink').href = `pick-pack.html?mode=pack${dayFilter ? '&day=' + dayFilter : ''}`;
     const packedCount = inWeek.filter(o => o.STATUS === 'Packed').length;
     const dispatchAllBtn = document.getElementById('dispatchAllBtn');
     dispatchAllBtn.style.display = packedCount > 1 ? '' : 'none';
@@ -257,14 +259,7 @@
 
   // ---- status: packed, then dispatched, from the slip ----
 
-  // Can this order be marked packed? Not while it's short, or while pieces
-  // still need weighing (the slip shows the weights).
-  function packBlocker(order) {
-    const lines = data.lines.filter(l => l['ORDER ID'] === order.ID);
-    if (order.STATUS === 'New' || packLines(order).some(l => l.short)) return 'Still short of stock';
-    if (!orderAllWeighed(lines, data.productByCode, l => (data.cutsOfLine[l.ID] || []).length)) return 'Cheese still to weigh';
-    return '';
-  }
+  // packBlocker() (js/lists-data.js): not while short, unweighed or unpicked.
   function statusControlHtml(order) {
     const st = order.STATUS || 'New';
     if (st === 'Dispatched') return '<span class="tag t-ok">Dispatched</span>';

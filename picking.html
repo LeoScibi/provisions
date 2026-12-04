@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=57">
+<link rel="stylesheet" href="css/style.css?v=58">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -33,6 +33,7 @@
       </div>
       <button type="button" class="btn ghost sm" id="reloadBtn">Reload</button>
       <button type="button" class="btn ghost sm" id="printBtn">Print picking list</button>
+      <a class="btn ghost sm" id="phoneLink" href="pick-pack.html?mode=pick">Pick on a phone</a>
       <button type="button" class="btn sm" id="pickedBtn" style="display:none;"></button>
       <label class="toggle-label">
         <input type="checkbox" id="showAllToggle" style="width:auto;"> Show dispatched orders too
@@ -45,12 +46,12 @@
 </main>
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=17"></script>
+<script src="js/shell.js?v=18"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/lists-data.js?v=7"></script>
+<script src="js/lists-data.js?v=8"></script>
 <script>
   // Picking list: product by product rather than order by order, so each
   // product (and each lot of it) is fetched from the shelf once for every
@@ -167,6 +168,7 @@
         : `<div class="empty" style="padding:24px;">Nothing to pick ${dayFilter ? 'on ' + escapeHtml(fmtDateShort(dayFilter)) : 'this week'}.${inWeek.length ? '' : ' Use the arrows to look at another week.'}</div>`}
         ${cutCount ? `<p class="muted" style="font-size:13px;">Plus ${cutCount} cut-to-order line(s) — those are on the <a href="cutting-list.html">Cutting list</a>.</p>` : ''}
       </section>`;
+    document.getElementById('phoneLink').href = `pick-pack.html?mode=pick${dayFilter ? '&day=' + dayFilter : ''}`;
     const toMark = pickable(inWeek);
     const pickedBtn = document.getElementById('pickedBtn');
     pickedBtn.style.display = toMark.length ? '' : 'none';

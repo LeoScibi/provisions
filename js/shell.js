@@ -30,6 +30,7 @@
     { label: 'Orders', pages: [
       ['orders.html', 'Orders', '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3.5h6a1 1 0 0 1 1 1V6H8V4.5a1 1 0 0 1 1-1z"/><path d="M8.5 11h7M8.5 14.5h7M8.5 18h4"/>'],
       ['customers.html', 'Customers', '<circle cx="9" cy="8" r="3.2"/><path d="M2.5 20c0-3.6 2.9-6.2 6.5-6.2s6.5 2.6 6.5 6.2"/><circle cx="17.5" cy="9" r="2.3"/><path d="M15.8 13.5c2.6.5 4.2 2.4 4.2 5"/>'],
+      ['pick-pack.html', 'Pick & pack', '<path d="M4 7h16l-1.5 12h-13z"/><path d="M8.5 11.5l2.5 2.5 4.5-5"/><path d="M9 7V5a3 3 0 0 1 6 0v2"/>', 'warehouse'],
       ['picking.html', 'Picking', '<path d="M9 5h9M9 12h9M9 19h9"/><path d="M4.5 5l1 1 2-2M4.5 12l1 1 2-2M4.5 19l1 1 2-2"/>', 'warehouse'],
       ['cutting-list.html', 'Cutting list', '<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8 8.5L20 17"/><path d="M8 15.5L20 7"/>', 'warehouse'],
       ['cutting.html', 'Weigh cuts', '<path d="M5 20h14"/><path d="M12 4v4"/><path d="M6 8h12l-2 8H8z"/>', 'warehouse'],

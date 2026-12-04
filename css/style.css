@@ -1306,3 +1306,36 @@ a.alert-chip:hover{filter:brightness(.97)}
 .cl-ans b{white-space:nowrap}
 .cl-ans.flag{background:var(--crit-bg)}
 .cl-ans.flag b{color:var(--crit)}
+
+/* Pick & pack (pick-pack.html): on a phone, one hand on the trolley — each
+   line is one big tap target that ticks it off. */
+.pp-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.pp-top h2{margin:0}
+.pp-mode .seg-btn{min-height:40px;padding:6px 22px;font-size:15px}
+.pp-days{flex-wrap:nowrap;overflow-x:auto;margin:8px 0 14px;padding-bottom:2px}
+.pp-days .day-chip{flex:none;min-height:38px}
+.pp-days .day-chip.pp-late:not(.on){border-color:var(--warn);color:var(--warn)}
+.pp-order.done{background:var(--paper)}
+.pp-right{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:12.5px;flex:none}
+.pp-count{font-family:'Roboto Mono',monospace;font-size:15px;font-weight:600;color:var(--mist)}
+.pp-count.started{color:var(--brand-deep)}
+.pp-sheet{overflow:hidden;margin-bottom:10px}
+.pp-line{display:grid;grid-template-columns:34px auto minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;min-height:64px;padding:10px 14px;border:0;border-top:1px solid var(--hair);background:var(--white);text-align:left;font:inherit;color:inherit;cursor:pointer}
+.pp-line.done{background:var(--paper)}
+.pp-line.done .pp-name{color:var(--steel)}
+.pp-box{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border:2px solid var(--line);border-radius:8px;font-size:18px;font-weight:700;color:#fff;background:var(--white)}
+.pp-line.done .pp-box{background:var(--ok);border-color:var(--ok)}
+.pp-main{display:flex;flex-direction:column;gap:3px;min-width:0}
+.pp-name{font-size:15px;font-weight:600;color:var(--ink)}
+.pp-meta{font-size:12.5px;line-height:1.5}
+.pp-warn{font-size:12.5px;font-weight:600;color:var(--crit)}
+.pp-line.warn:not(.done){background:var(--warn-bg)}
+.pp-qty{font-family:'Roboto Mono',monospace;font-size:15px;font-weight:600;text-align:right;white-space:nowrap;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.pp-weight{font-size:12.5px;color:var(--steel);font-weight:500}
+.pp-boxes{display:flex;align-items:center;justify-content:center;gap:14px;font-size:15px}
+.pp-boxes .btn{min-width:52px;min-height:48px;font-size:22px;padding:0}
+.pp-boxes strong{font-family:'Roboto Mono',monospace;font-size:24px;min-width:2ch;text-align:center}
+.pp-done{display:flex;align-items:center;justify-content:center;gap:8px;font-size:16px;font-weight:600;min-height:44px}
+.pp-why{text-align:center;font-size:13px}
+.pp-print{font-size:13px;margin-top:16px}
+@media (min-width:641px){#ppCard{max-width:640px}}

@@ -61,7 +61,11 @@ async function loadListsData(spreadsheetId, token) {
   return {
     orders: toObjects(orderRows).map((o, i) => ({ ...o, rowNumber: i + 2 })),
     orderHeaders: orderRows[0] || [],
-    lines: toObjects(lineRows),
+    lines: toObjects(lineRows).map((l, i) => ({ ...l, rowNumber: i + 2 })),
+    // PICKED / PACKED ("YYYY-MM-DD HH:MM · Name", ticked on pick-pack.html)
+    // were appended to OrderLines later — null until Setup has been re-run.
+    pickedCol: colOf(lineRows[0], 'PICKED'),
+    packedCol: colOf(lineRows[0], 'PACKED'),
     allocs: toObjects(allocRows),
     productByCode, deliveryByKey, customerByName,
     cutsOfLine: cutsByLine((await cutsP).rows),
@@ -79,6 +83,21 @@ async function loadListsData(spreadsheetId, token) {
     dropCol: dropIdx >= 0 ? colLetter(dropIdx + 1) : null,
     boxesCol: boxesIdx >= 0 ? colLetter(boxesIdx + 1) : null
   };
+}
+
+function colOf(headerRow, name) {
+  const i = (headerRow || []).indexOf(name);
+  return i >= 0 ? colLetter(i + 1) : null;
+}
+
+// Why an order can't be marked packed yet, or '' when it can: it's still short
+// of stock, has cheese to weigh, or has whole items not picked yet.
+function packBlocker(order) {
+  const lines = data.lines.filter(l => l['ORDER ID'] === order.ID);
+  if (order.STATUS === 'New' || packLines(order).some(l => l.short)) return 'Still short of stock';
+  if (!orderAllWeighed(lines, data.productByCode, l => (data.cutsOfLine[l.ID] || []).length)) return 'Cheese still to weigh';
+  if (order.STATUS === 'Allocated' && orderNeedsPick(lines, data.productByCode)) return 'Not picked yet';
+  return '';
 }
 
 // ---- dates — weeks run Monday–Sunday; orders are picked by DELIVERY DATE ----
