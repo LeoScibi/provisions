@@ -42,6 +42,7 @@ function unitLabel(u) {
 // that's normal unit notation — everything else ('Pieces') needs a space
 // ('6 Pieces') or it reads as one run-together word.
 function qtyUnit(qty, unit) {
+  if (unit === 'pc' && parseFloat(qty) === 1) return `${qty} Piece`;
   return `${qty}${unit === 'kg' ? 'kg' : ' ' + unitLabel(unit)}`;
 }
 

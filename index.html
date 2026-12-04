@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=62">
+<link rel="stylesheet" href="css/style.css?v=63">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -60,12 +60,12 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=4"></script>
-<script src="js/product-ui.js?v=5"></script>
+<script src="js/util.js?v=5"></script>
+<script src="js/product-ui.js?v=6"></script>
 <script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/checklists.js?v=1"></script>
-<script src="js/lists-data.js?v=10"></script>
+<script src="js/lists-data.js?v=11"></script>
 <script src="js/cleanup.js?v=1"></script>
 <script>
   const signInBtn = document.getElementById('signInBtn');
@@ -154,18 +154,33 @@
     };
   }
 
-  // A run from the last week that still isn't all dispatched comes first (it
-  // went late and still has to go); else today's run if today has open orders,
-  // else the next date that does; then the delivery date after it. Older days
-  // are left to Tidy up (js/cleanup.js).
+  // Today's run if today has open orders, else the next date that does; then
+  // the delivery date after it. Days from the last week that still aren't all
+  // dispatched are `late`: a banner over the run, never instead of it — unless
+  // nothing is coming up, when the late day is the run. Older days are left to
+  // Tidy up (js/cleanup.js).
   function pickRuns() {
     const today = todayIso();
     const dates = [...new Set(data.orders.map(o => o['DELIVERY DATE']).filter(Boolean))].sort();
     const hasOpen = d => data.orders.some(o => o['DELIVERY DATE'] === d && statusOf(o) !== 'Dispatched');
-    const late = dates.find(d => d < today && hasOpen(d) && cleanupDaysAgo(d) <= OLD_ORDER_DAYS);
-    const first = late || (hasOpen(today) ? today : dates.find(d => d > today && hasOpen(d)) || (dates.includes(today) ? today : null));
-    const second = first ? dates.find(d => d > first) : null;
-    return { first, second };
+    let late = dates.filter(d => d < today && hasOpen(d) && cleanupDaysAgo(d) <= OLD_ORDER_DAYS);
+    const coming = hasOpen(today) ? today : dates.find(d => d > today && hasOpen(d));
+    const first = coming || late[0] || (dates.includes(today) ? today : null);
+    late = late.filter(d => d !== first);
+    const second = first ? dates.find(d => d > first && d >= today) : null;
+    return { first, second, late };
+  }
+
+  // "Late · Wed 23 Dec: 1 order still to send" — one line per late day, over
+  // the run. All packed: straight to dispatching it; else its pipeline.
+  function lateRunsHtml(days, phone) {
+    return days.map(d => {
+      const open = data.orders.filter(o => o['DELIVERY DATE'] === d && statusOf(o) !== 'Dispatched');
+      const packed = open.filter(o => statusOf(o) === 'Packed').length;
+      const href = packed === open.length ? `pick-pack.html?day=${d}&mode=pack` : `orders.html?day=${d}`;
+      const what = packed === open.length ? 'packed, to dispatch' : packed ? `${packed} packed` : open.map(o => statusOf(o).toLowerCase()).filter((v, i, a) => a.indexOf(v) === i).join(', ');
+      return `<a class="todo warn late-run${phone ? ' phone' : ''}" href="${href}"><span><b>Late · ${escapeHtml(dayName(d))}</b> · ${plural(open.length, 'order')} still to send (${escapeHtml(what)})</span><span>${packed === open.length ? 'Dispatch →' : 'Open →'}</span></a>`;
+    }).join('');
   }
 
   function runTitle(run) {
@@ -196,12 +211,14 @@
   }
 
   let overdueDay = ''; // earliest delivery date before today with orders not dispatched
+  let lateDays = [];   // pickRuns().late
 
   function renderRunToday(run) {
     const box = document.getElementById('runToday');
     if (!run) {
       box.innerHTML = `
         <div class="run-h"><div><div class="kicker">Next run</div><h3 id="runTodayH" class="run-title">No deliveries booked</h3></div></div>
+        ${lateRunsHtml(lateDays)}
         <div class="empty-block">
           <div class="empty-title">Nothing to send out yet</div>
           <div class="empty-sub">Orders you place show up here, step by step, for the day they're delivered.</div>
@@ -229,7 +246,7 @@
         <a class="run-link" href="orders.html${q}">${plural(run.orders.length, 'order')} · open pipeline</a>
       </div>
       ${stageBar(run, true)}
-      ${overdueDay && overdueDay !== d ? `<a class="todo" href="orders.html?day=${overdueDay}"><span>Earlier days still open — oldest ${escapeHtml(whenLabel(overdueDay))}</span><span>Open →</span></a>` : ''}
+      ${lateRunsHtml(lateDays)}
       <div class="steps">${steps.map((s, i) => stepRow(i + 1, s)).join('')}</div>
       ${invoiceTodo()}`;
   }
@@ -332,7 +349,7 @@
     const { gi, stock, overdue, short, onHeld, cl, old } = a;
     return {
       warehouse: [
-        chip(overdue, `${plural(overdue, 'order')} from this week's earlier days not dispatched`, `orders.html${overdueDay ? '?day=' + overdueDay : ''}`, 'crit'),
+        chip(overdue, `${plural(overdue, 'order')} past ${overdue === 1 ? 'its' : 'their'} delivery day, not dispatched`, `orders.html${overdueDay ? '?day=' + overdueDay : ''}`, 'crit'),
         chip(stock.expired, `${plural(stock.expired, 'lot')} out of date on the shelf`, 'cleanup.html#lots', 'crit'),
         chip(onHeld, `${plural(onHeld, 'order')} on a lot on hold`, 'recall.html', 'crit'),
         chip(cl.sentBack.length, `${plural(cl.sentBack.length, 'checklist')} sent back`, 'checklists.html', 'crit'),
@@ -340,7 +357,7 @@
         chip(stock.shortDated, `${plural(stock.shortDated, 'lot')} short-dated`, 'products.html?filter=dated', 'yell')
       ],
       buying: [
-        chip(short, `${plural(short, 'order')} short of stock`, 'orders.html', 'crit'),
+        chip(short, `${plural(short, 'order')} short of stock`, 'purchase-orders.html#toorder', 'crit'),
         chip(gi.late.length, `${plural(gi.late.length, 'PO')} late`, 'purchase-orders.html', 'crit'),
         chip(stock.low, `${plural(stock.low, 'product')} low`, 'products.html?filter=short', 'plain')
       ],
@@ -397,6 +414,7 @@
     const q = run ? `?day=${run.date}` : '';
     const inCount = gi.late.length + gi.dueToday.length;
     document.getElementById('phoneTasks').innerHTML = `
+      ${lateRunsHtml(lateDays, true)}
       ${run ? `<div class="task-run"><span${daysUntil(run.date) < 0 ? ' class="neg"' : ''}>${daysUntil(run.date) < 0 ? 'Late · ' : ''}${escapeHtml(whenLabel(run.date))}</span><strong>${runTitle(run)} · ${plural(run.orders.length, 'order')}</strong></div>` : ''}
       ${tile(`cutting.html${q}`, 'Weigh cuts', run && run.toWeigh ? `${plural(run.toWeigh, 'piece')} · ${plural(run.weighOrders, 'order')}` : 'Nothing to weigh', run ? run.toWeigh : 0, '<path d="M5 20h14"/><path d="M12 4v4"/><path d="M6 8h12l-2 8H8z"/>', true)}
       ${tile('receiving.html', 'Goods in', inCount ? `${plural(inCount, 'delivery', 'deliveries')} due` : 'None due', inCount, '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>')}
@@ -423,7 +441,8 @@
       data = await loadListsData(cfg.spreadsheetId, token);
       const cl = await clP;
       const old = oldRecords(await takesP);
-      const { first, second } = pickRuns();
+      const { first, second, late } = pickRuns();
+      lateDays = late;
       const run = first ? runOf(first) : null;
       const gi = goodsIn();
       const today = todayIso();

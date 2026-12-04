@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=62">
+<link rel="stylesheet" href="css/style.css?v=63">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -54,13 +54,13 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=4"></script>
-<script src="js/product-ui.js?v=5"></script>
+<script src="js/util.js?v=5"></script>
+<script src="js/product-ui.js?v=6"></script>
 <script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/pricing.js?v=8"></script>
 <script src="js/xero-export.js?v=9"></script>
-<script src="js/lists-data.js?v=10"></script>
+<script src="js/lists-data.js?v=11"></script>
 <script>
   // Packing: one slip per order in the order they're packed (Out of London,
   // then each day's London run in truck order), box counts, delivery notes,
@@ -106,7 +106,7 @@
     const packedCount = inWeek.filter(o => o.STATUS === 'Packed').length;
     const dispatchAllBtn = document.getElementById('dispatchAllBtn');
     dispatchAllBtn.style.display = packedCount > 1 ? '' : 'none';
-    dispatchAllBtn.textContent = `Mark ${packedCount} packed order(s) dispatched`;
+    dispatchAllBtn.textContent = `Mark ${packedCount} packed order${packedCount === 1 ? "" : "s"} dispatched`;
 
     if (!inWeek.length) {
       out.innerHTML = listNotesHtml(inWeek, undated) + `<div class="empty" style="padding:24px;">No orders for delivery this week. Use the arrows to look at another week, or create one on the <a href="orders.html">Orders</a> page.</div>`;
@@ -409,8 +409,14 @@
     if (!data) return;
     const { start, end } = weekRange(weekOffset);
     const startIso = isoDate(start), endIso = isoDate(end);
-    const week = data.orders.filter(o => o['DELIVERY DATE'] >= startIso && o['DELIVERY DATE'] <= endIso);
+    const exportedBefore = xeroExportedMap();
+    // Plus the week before's dispatched orders not exported yet (what Today's
+    // invoice reminder counts), so nothing is left behind at a week's turn.
+    const prevIso = isoDate(weekRange(weekOffset - 1).start);
+    const week = data.orders.filter(o => (o['DELIVERY DATE'] >= startIso && o['DELIVERY DATE'] <= endIso)
+      || (o['DELIVERY DATE'] >= prevIso && o['DELIVERY DATE'] < startIso && o.STATUS === 'Dispatched' && !isTestOrder(o) && !exportedBefore[o.ID]));
     const tests = week.filter(isTestOrder).length;
+    const carried = week.filter(o => o['DELIVERY DATE'] < startIso).length;
     xeroInvoices = week.filter(o => !isTestOrder(o))
       .map(o => xeroInvoiceFor(o, { lines: data.lines, productByCode: data.productByCode, customerByName: data.customerByName, cutsOfLine: data.cutsOfLine, allocations: data.allocs, deliveryByKey: data.deliveryByKey }))
       .sort((a, b) => b.ready - a.ready || a.order['DELIVERY DATE'].localeCompare(b.order['DELIVERY DATE']) || a.order.CUSTOMER.localeCompare(b.order.CUSTOMER));
@@ -430,7 +436,7 @@
       <div class="dlg-h">
         <div>
           <div class="ttl">Export to Xero</div>
-          <div class="subtitle">${escapeHtml(document.getElementById('weekLabel').textContent)} · ${ready.length} of ${xeroInvoices.length} order(s) ready to invoice</div>
+          <div class="subtitle">${escapeHtml(document.getElementById('weekLabel').textContent)}${carried ? ` + ${carried} from the week before` : ''} · ${ready.length} of ${xeroInvoices.length} order${xeroInvoices.length === 1 ? '' : 's'} ready to invoice</div>
         </div>
         <button type="button" class="dlg-close" data-close aria-label="Close">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>

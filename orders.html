@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=62">
+<link rel="stylesheet" href="css/style.css?v=63">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -63,9 +63,9 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=4"></script>
+<script src="js/util.js?v=5"></script>
 <script src="js/stock-calc.js?v=5"></script>
-<script src="js/product-ui.js?v=5"></script>
+<script src="js/product-ui.js?v=6"></script>
 <script src="js/pricing.js?v=8"></script>
 <script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
@@ -361,8 +361,16 @@
         ? { label: 'Allocate', act: 'allocate' }
         : { label: 'Fix short lines', act: 'open' }; // nothing more to take: replace in the order
     }
-    // Part of it is on a PO that hasn't come: wait, or send what's here.
-    if (f.awaiting.length && st !== 'Packed') return { label: 'Wait or send short', act: 'open' };
+    // Part of it is on a PO that hasn't come: nothing to do while it's due
+    // in time; once it's late, send what's here (or keep waiting).
+    if (f.awaiting.length && st !== 'Packed') {
+      const today = isoToday();
+      const dues = f.awaiting.map(id => purchaseOrders.find(p => p.ID === id)).filter(Boolean).map(po => po['EXPECTED END DATE'] || po['EXPECTED START DATE'] || '');
+      const late = dues.some(d => d && d < today);
+      if (late) return { label: 'PO late · send short?', act: 'open', late: true };
+      const due = dues.filter(Boolean).sort().pop();
+      return { label: `Waiting on ${f.awaiting.join(', ')}${due ? ' · due ' + (isoDaysBetween(today, due) <= 6 ? dayShort(due).split(' ')[0] : dayShort(due)) : ''}`, act: 'open', waiting: true };
+    }
     if (st === 'Allocated') {
       if (orderNeedsPick(lines, productByCodeMap())) return { label: 'Pick', href: pp('pick') };
       if (f.toWeigh) return { label: 'Weigh', href: `cutting.html${q}` };
@@ -391,6 +399,70 @@
     renderView();
     const left = orderLinesData.filter(l => l.obj['ORDER ID'] === id && outstandingFor(l.obj) > 0.0001).length;
     showToast(left ? `${id}: allocated what's there · ${plural(left, 'line')} still short` : `${id}: every line allocated`, left ? 'error' : 'ok');
+  }
+
+  // The day's orders the New column's bulk buttons act on: those stock can
+  // now cover more of (Allocate all), and those nothing more can be taken
+  // for, which can only go short (Send N short). First placed, first served.
+  function bulkCandidates(orders, productByCode, q) {
+    const allocate = [], sendShort = [];
+    orders.filter(o => statusOf(o) !== 'Dispatched').forEach(o => {
+      const next = nextAction(o, cardFlags(o, productByCode), q);
+      if (next?.act === 'allocate') allocate.push(o.ID);
+      else if (next && (next.label === 'Fix short lines' || next.late)
+        && sendShortPlan(orderLinesData.filter(l => l.obj['ORDER ID'] === o.ID)).length) sendShort.push(o.ID);
+    });
+    const byId = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+    return { allocate: allocate.sort(byId), sendShort: sendShort.sort(byId) };
+  }
+
+  // "Allocate all N": each order FEFO in turn from one shared pool, written
+  // in one go.
+  async function boardAllocateAll(ids) {
+    const taken = {}, rows = [];
+    ids.forEach(id => {
+      const order = ordersData.find(r => r.obj.ID === id);
+      if (!order) return;
+      const lines = orderLinesData.filter(l => l.obj['ORDER ID'] === id);
+      const res = autoAllocate(lines.map(({ obj: l }) => ({ lineId: l.ID, code: l['PRODUCT CODE'], unit: l.UNIT, qty: outstandingFor(l), inStockUnits: true }))
+        .filter(l => l.qty > 0.0001), order.obj['DELIVERY DATE'], taken, custOf(order.obj.CUSTOMER));
+      res.rows.forEach(r => { const k = pickKey(r.code, r); taken[k] = roundQty((taken[k] || 0) + r.qty); rows.push(r); });
+    });
+    if (!rows.length) { showToast('Nothing more in stock or arriving in time for these orders.', 'error'); return; }
+    const cfg = await ensureAuth(setStatus);
+    if (!cfg) return;
+    await appendAllocations(cfg, rows);
+    await loadAll();
+    for (const id of ids) await maybeAutoUpdateStatus(id);
+    renderView();
+    const stillShort = ids.filter(id => orderLinesData.some(l => l.obj['ORDER ID'] === id && outstandingFor(l.obj) > 0.0001)).length;
+    showToast(`${plural(ids.length - stillShort, 'order')} fully allocated${stillShort ? ` · ${stillShort} still short` : ''}`, stillShort ? 'error' : 'ok');
+  }
+
+  // "Send N short": what Send what we have does, for each order in turn, after
+  // a look at what goes. One Undo puts them all back.
+  async function boardSendShortAll(ids) {
+    const plans = ids.map(id => ({ id, order: ordersData.find(r => r.obj.ID === id) }))
+      .map(x => ({ ...x, plan: sendShortPlan(orderLinesData.filter(l => l.obj['ORDER ID'] === x.id)) }))
+      .filter(x => x.order && x.plan.length);
+    if (!plans.length) return;
+    const text = plans.map(x => `${x.order.obj.CUSTOMER} (${x.id}): ${sendShortText(x.plan)}`).join('\n');
+    if (!confirm(`Send these ${plans.length} order(s) with what's on the shelf?\n\n${text}\n\nUndo is offered afterwards.`)) return;
+    const cfg = await ensureAuth(setStatus);
+    if (!cfg) return;
+    const undos = [];
+    for (const x of plans) {
+      // Rows move as lines are dropped, so each order is read afresh.
+      const order = ordersData.find(r => r.obj.ID === x.id);
+      const undo = await sendShortCore(cfg, order);
+      if (undo) undos.push(undo);
+      await loadAll();
+      await maybeAutoUpdateStatus(x.id);
+    }
+    renderView();
+    showToast(`${plural(undos.length, 'order')} sent short`, 'ok', {
+      undo: async () => { for (const u of undos.reverse()) await u(); await loadAll(); renderView(); }
+    });
   }
 
   // Dispatch from the board, with Undo back to Packed.
@@ -423,11 +495,20 @@
     const productByCode = Object.fromEntries(products.map(p => [p['Product code'], p]));
     document.getElementById('board').innerHTML = ORDER_STATUSES.map(stage => {
       const cards = orders.filter(o => statusOf(o) === stage).sort((a, b) => a.CUSTOMER.localeCompare(b.CUSTOMER));
-      const acts = STAGE_ACTIONS[stage](q);
+      let acts = STAGE_ACTIONS[stage](q);
+      // New: allocate every order stock can now cover, or send the rest short,
+      // in one go for the day.
+      let bulk = '';
+      if (stage === 'New') {
+        const { allocate, sendShort } = bulkCandidates(orders, productByCode, q);
+        bulk = [allocate.length ? `<button type="button" class="col-act primary" data-col-act="allocate">Allocate all ${allocate.length}</button>` : '',
+          sendShort.length ? `<button type="button" class="col-act" data-col-act="send-short">Send ${sendShort.length} short</button>` : ''].join('');
+        if (bulk) acts = [];
+      }
       return `
         <section class="col" aria-label="${stage}">
           <div class="col-h"><span class="col-dot s-${stage.toLowerCase()}"></span><h3>${stage}</h3><span class="col-n">${cards.length}</span></div>
-          <div class="col-acts">${acts.map(([label, href]) => href
+          <div class="col-acts">${bulk}${acts.map(([label, href]) => href
             ? `<a class="col-act" href="${href}">${escapeHtml(label)}</a>`
             : `<span class="col-hint">${escapeHtml(label)}</span>`).join('')}</div>
           ${cards.map(o => {
@@ -490,6 +571,20 @@
         showToast('Error: ' + err.message, 'error');
         act.disabled = false;
       }
+      return;
+    }
+    const colAct = e.target.closest('[data-col-act]');
+    if (colAct) {
+      const productByCode = productByCodeMap();
+      const { allocate, sendShort } = bulkCandidates(boardDays().byDay[boardDay] || [], productByCode, boardDay ? `?day=${boardDay}` : '');
+      colAct.disabled = true;
+      try {
+        if (colAct.dataset.colAct === 'allocate') await boardAllocateAll(allocate);
+        if (colAct.dataset.colAct === 'send-short') await boardSendShortAll(sendShort);
+      } catch (err) {
+        showToast('Error: ' + err.message, 'error');
+      }
+      colAct.disabled = false;
       return;
     }
     const c = e.target.closest('.ocard[data-id]');
@@ -668,6 +763,8 @@
       const recent = e.target.closest('[data-recent-cust]');
       if (recent) { customerSel.value = recent.dataset.recentCust; customerSel.dispatchEvent(new Event('change', { bubbles: true })); return; }
       if (e.target.closest('[data-repeat-last]')) { repeatLastOrder(); return; }
+      const addTo = e.target.closest('[data-add-to]');
+      if (addTo) { addDraftToOrder(addTo.dataset.addTo); return; }
       const rmDraft = e.target.closest('[data-remove-draft]');
       if (rmDraft) { draftLines = draftLines.filter(l => l.code !== rmDraft.dataset.removeDraft); renderOrderSummary(); return; }
       // The card itself adds one; its Lots button opens the lot pop-up.
@@ -763,9 +860,49 @@
     }
     const last = lastOrderOf(name);
     const n = last ? orderLinesData.filter(l => l.obj['ORDER ID'] === last.ID).length : 0;
-    box.innerHTML = last && n && !draftLines.length
+    const same = sameDayOrder();
+    const dup = same ? `<div class="cust-dup">${escapeHtml(name)} already has <b>${escapeHtml(same.ID)}</b> for ${escapeHtml(fmtDateShort(same['DELIVERY DATE']))} (${escapeHtml((same.STATUS || 'New').toLowerCase())}).
+        ${['Packed', 'Dispatched'].includes(same.STATUS) ? 'A second order goes as its own delivery and invoice.' : `<button type="button" class="btn sm" data-add-to="${escapeHtml(same.ID)}">Add to ${escapeHtml(same.ID)} instead</button>`}</div>` : '';
+    box.innerHTML = dup + (last && n && !draftLines.length
       ? `<button type="button" class="btn ghost sm" data-repeat-last>Repeat last order</button> <span class="cust-help-l">${escapeHtml(last.ID)} · ${plural(n, 'line')} · ${escapeHtml(fmtDateShort(last['DELIVERY DATE'] || last.DATE))}</span>`
-      : '';
+      : '');
+  }
+  // An order this customer already has for the chosen delivery date — two
+  // orders for one drop mean two slips, two invoices and the order discount
+  // worked out on each half.
+  function sameDayOrder() {
+    if (editing) return null;
+    const name = form.querySelector('#ord_customer')?.value, date = form.querySelector('#ord_deliveryDate')?.value;
+    if (!name || !date) return null;
+    return ordersData.map(r => r.obj).find(o => o.CUSTOMER === name && o['DELIVERY DATE'] === date) || null;
+  }
+  // "Add to ORD1570 instead": reopen that order in Edit order with whatever
+  // was typed here added to it (same product → quantities added, lots re-planned).
+  function addDraftToOrder(id) {
+    const row = ordersData.find(r => r.obj.ID === id);
+    if (!row) return;
+    const extra = draftLines.map(l => ({ ...l }));
+    const notes = form.querySelector('#ord_notes').value.trim();
+    const ref = form.querySelector('#ord_customerRef').value.trim();
+    renderNewOrderForm(row);
+    const date = form.querySelector('#ord_deliveryDate').value;
+    extra.forEach(x => {
+      const d = draftLines.find(l => l.code === x.code && (l.family || l.unit === x.unit));
+      if (d) {
+        if (d.family) d.units += x.units; else d.qty = roundQty(d.qty + x.qty);
+        d.custom = false;
+        d.picks = planPicks(d, date);
+      } else {
+        draftLines.push({ ...x, custom: false, picks: planPicks(x, date) });
+      }
+    });
+    const notesEl = form.querySelector('#ord_notes');
+    if (notes && !notesEl.value.includes(notes)) notesEl.value = [notesEl.value.trim(), notes].filter(Boolean).join('\n');
+    const refEl = form.querySelector('#ord_customerRef');
+    if (ref && !refEl.value) refEl.value = ref;
+    renderOrderSummary();
+    renderProductPicker();
+    setDlgStatus(extra.length ? `Added ${plural(extra.length, 'line')} to ${id} — check it and save.` : `Editing ${id}.`, 'ok');
   }
   // Fills the order with the customer's last order: same products and
   // quantities (inactive products left out), lots picked afresh for this date.
@@ -841,6 +978,7 @@
     const rest = notesEl.value.split('\n').filter(l => !l.startsWith(REQUESTED_PREFIX));
     const specific = deliveryPick.day !== null && dayIdx !== usual;
     notesEl.value = (specific ? [REQUESTED_PREFIX + date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })] : []).concat(rest).join('\n').trim();
+    if (previousDate !== dateInput.value) renderCustomerHelp();
   }
 
   // Every Active product, grouped by category — no supplier scoping (unlike
@@ -1541,6 +1679,8 @@
     if (!draftLines.length) { setDlgStatus('Add at least one product.', 'error'); return; }
     const customerRef = form.querySelector('#ord_customerRef').value.trim();
     if (customerRef && refCol() < 0) { setDlgStatus(REF_SETUP_MSG, 'error'); return; }
+    const same = sameDayOrder();
+    if (same && !confirm(`${customer} already has ${same.ID} for ${fmtDateShort(deliveryDate)}. Place a second, separate order anyway?`)) return;
 
     setDlgStatus('Placing order...');
     try {
@@ -1717,7 +1857,8 @@
           <span class="alloc-summary">${escapeHtml(allocSummary(lines))}</span>
           <button type="button" class="btn sm" id="ord_allocAllBtn"${canAllocateAll(lines) ? '' : ' disabled'} title="Allocate every line from the earliest best-before first, as far as stock allows">Allocate all</button>
           ${sendShortPlan(lines).length ? '<button type="button" class="btn ghost sm" id="ord_sendShortBtn" title="Cut each short line down to what is on the shelf now (dropping lines with nothing), release what was waiting on purchase orders, and note it on the order">Send what we have</button>' : ''}
-        </div>`}
+        </div>
+        <div id="ord_sendShortPreview" class="send-preview" hidden></div>`}
         <table class="form${locked ? ' locked' : ''}" id="ord_viewLinesTable">
           <thead><tr><th>Product</th><th class="num">Ordered</th><th>Where it comes from</th><th>Status</th><th></th></tr></thead>
           <tbody>${lines.length ? lines.map(l => renderLineRow(l)).join('') : `<tr><td colspan="5" class="empty" style="padding:12px;">No items on this order.</td></tr>`}</tbody>
@@ -1743,7 +1884,9 @@
       if (e.target.closest('[data-delete-order]')) { handleDeleteOrder(order); return; }
       if (e.target.closest('[data-edit-order]')) { renderNewOrderForm(order); return; }
       if (e.target.closest('#ord_allocAllBtn')) { handleAllocateAll(order); return; }
-      if (e.target.closest('#ord_sendShortBtn')) { handleSendWhatWeHave(order); return; }
+      if (e.target.closest('#ord_sendShortBtn')) { showSendShortPreview(order); return; }
+      if (e.target.closest('[data-send-confirm]')) { handleSendWhatWeHave(order); return; }
+      if (e.target.closest('[data-send-cancel]')) { const b = form.querySelector('#ord_sendShortPreview'); if (b) b.hidden = true; return; }
       const allocBtn = e.target.closest('[data-open-alloc]');
       if (allocBtn) { openAllocDialog(order, allocBtn.dataset.openAlloc); return; }
       const replaceBtn = e.target.closest('[data-open-replace]');
@@ -1803,10 +1946,16 @@
     const ready = need.filter(l => outstandingFor(l.obj) <= 0.0001).length;
     return `${ready} of ${need.length} line(s) allocated`;
   }
-  const canAllocateAll = lines => lines.some(l => {
-    const src = stockSource(l.obj['PRODUCT CODE']);
-    return outstandingFor(l.obj) > 0.0001 && (freeStock(src.code, lineCutoff(l.obj)) > 0.0001 || incomingPool(src.code, currentOrderDate(l.obj)).length);
-  });
+  // True when Allocate all would actually take something: asks autoAllocate
+  // itself, since a scrap of free stock smaller than a whole piece (a ham's
+  // 0.06kg) can't be taken.
+  const canAllocateAll = lines => {
+    const todo = lines.filter(l => outstandingFor(l.obj) > 0.0001);
+    if (!todo.length) return false;
+    const first = todo[0].obj, order = ordersData.find(r => r.obj.ID === first['ORDER ID']);
+    return autoAllocate(todo.map(({ obj: l }) => ({ lineId: l.ID, code: l['PRODUCT CODE'], unit: l.UNIT, qty: outstandingFor(l), inStockUnits: true })),
+      currentOrderDate(first), {}, custOf(order?.obj.CUSTOMER)).rows.length > 0;
+  };
   const currentOrderDate = l => ordersData.find(r => r.obj.ID === l['ORDER ID'])?.obj['DELIVERY DATE'] || '';
   const custOf = name => customers.find(c => c['Customer name (as in Xero)'] === name) || null;
   // The best-before a line's lots need for its order: delivery + the customer's minimum.
@@ -1838,6 +1987,7 @@
     const outstanding = outstandingFor(l);
     const free = freeStock(src.code, lineCutoff(l));
     const expired = expiredStock(src.code, lineCutoff(l));
+    const pastDate = expiredStock(src.code, currentOrderDate(l)); // past best-before on delivery
     const incoming = incomingPool(src.code, currentOrderDate(l));
     const incomingFree = roundQty(incoming.reduce((s, x) => s + x.remaining, 0));
     const ready = outstanding <= 0.0001;
@@ -1849,7 +1999,7 @@
       poLineId: a.obj['PO LINE ID'] || '', code: a.obj['PRODUCT CODE'], batch: a.obj['BATCH/LOT NUMBER'], qty: parseFloat(a.obj['QTY ALLOCATED']) || 0
     }));
     const piece = src.cut ? 0 : fixedPiece(code, l.UNIT);
-    const stillNeeded = ready ? '' : `<div class="incoming-note${short ? ' neg' : ''}">${escapeHtml(fmtQty(free, unit))} free${incomingFree > 0 ? ` · +${escapeHtml(fmtQty(incomingFree, unit))} due` : ''}${expired > 0 ? ` · ${escapeHtml(fmtQty(expired, unit))} too short-dated` : ''}</div>`;
+    const stillNeeded = ready ? '' : `<div class="incoming-note${short ? ' neg' : ''}">${escapeHtml(fmtQty(free, unit))} free${incomingFree > 0 ? ` · +${escapeHtml(fmtQty(incomingFree, unit))} due` : ''}${expired - pastDate > 0.0001 ? ` · ${escapeHtml(fmtQty(expired - pastDate, unit))} too short-dated` : ''}${pastDate > 0.0001 ? ` · ${escapeHtml(fmtQty(pastDate, unit))} out of date` : ''}</div>`;
     const heldAllocs = allocationsData.filter(a => a.obj['ORDER LINE ID'] === l.ID && !a.obj['PO LINE ID'] && lotHold(a.obj['PRODUCT CODE'], a.obj['BATCH/LOT NUMBER']));
     const heldNote = heldAllocs.length ? `<div class="held-note">Lot on hold: ${[...new Set(heldAllocs.map(a => a.obj['BATCH/LOT NUMBER']))].map(escapeHtml).join(', ')} — ${ordersData.find(r => r.obj.ID === l['ORDER ID'])?.obj.STATUS === 'Dispatched' ? 'already sent: see the recall' : 'remove it under Lots and allocate another'}</div>` : '';
     const statusBadge = heldAllocs.length ? lotHoldTag(lotHold(heldAllocs[0].obj['PRODUCT CODE'], heldAllocs[0].obj['BATCH/LOT NUMBER'])) : ready ? (reservations.length ? '<span class="tag t-chill" title="Partly or fully held on stock still arriving">Reserved</span>' : '<span class="tag t-ok">Ready</span>')
@@ -2385,13 +2535,42 @@
     }).filter(Boolean);
   }
 
+  // "Mozzarella 250g — none (was 6); Taleggio 2kg 2 of 4kg"
+  function sendShortText(plan) {
+    return plan.map(x => `${productName(x.line.obj['PRODUCT CODE'])} ${x.newQty <= 0 ? `— none (was ${x.was}${x.line.obj.UNIT === 'kg' ? 'kg' : ''})` : `${x.newQty} of ${x.was}${x.line.obj.UNIT === 'kg' ? 'kg' : ''}`}`).join('; ');
+  }
+
+  // The order view's button shows what would go first; Confirm does it.
+  function showSendShortPreview(order) {
+    const box = form.querySelector('#ord_sendShortPreview');
+    const plan = sendShortPlan(orderLinesData.filter(l => l.obj['ORDER ID'] === order.obj.ID));
+    if (!box || !plan.length) return;
+    box.hidden = false;
+    box.innerHTML = `<div><strong>Send what we have:</strong>
+      <ul>${plan.map(x => `<li>${escapeHtml(productName(x.line.obj['PRODUCT CODE']))} — ${x.newQty <= 0 ? '<b>taken off</b> (nothing on the shelf)' : `${escapeHtml(String(x.newQty))} of ${escapeHtml(String(x.was))}${x.line.obj.UNIT === 'kg' ? 'kg' : ''}`}${x.resv.length ? ' · PO reservation released' : ''}</li>`).join('')}</ul></div>
+      <div class="send-preview-b"><button type="button" class="btn sm" data-send-confirm>Send it like this</button><button type="button" class="btn ghost sm" data-send-cancel>Cancel</button></div>`;
+  }
+
   async function handleSendWhatWeHave(order) {
-    const lines = orderLinesData.filter(l => l.obj['ORDER ID'] === order.obj.ID);
-    const plan = sendShortPlan(lines);
-    if (!plan.length) return;
     const cfg = await ensureAuth(setDlgStatus);
     if (!cfg) return;
     setDlgStatus('Cutting the order down to what’s here…');
+    try {
+      const undo = await sendShortCore(cfg, order, true);
+      if (!undo) return;
+      await refreshAfterAllocationChange(order.obj.ID);
+      showToast(undo.message, 'ok', { undo });
+    } catch (err) {
+      setDlgStatus('Error: ' + err.message, 'error');
+    }
+  }
+
+  // Writes one order's send-short; returns its Undo (with a .message), or
+  // null when there was nothing to do.
+  async function sendShortCore(cfg, order) {
+    const lines = orderLinesData.filter(l => l.obj['ORDER ID'] === order.obj.ID);
+    const plan = sendShortPlan(lines);
+    if (!plan.length) return null;
     const dropped = plan.filter(x => x.newQty <= 0);
     const trimmed = plan.filter(x => x.newQty > 0);
     const deadLines = dropped.map(x => x.line);
@@ -2399,7 +2578,7 @@
     const notesCol = orderHeaders.indexOf('NOTES');
     const oldNotes = order.obj.NOTES || '';
     const noteLine = 'Sent short: ' + plan.map(x => `${productName(x.line.obj['PRODUCT CODE'])} ${x.newQty} of ${x.was}${x.line.obj.UNIT === 'kg' ? 'kg' : ''}`).join('; ');
-    try {
+    {
       const values = trimmed.map(x => ({ range: `OrderLines!D${x.line.rowNumber}`, values: [[x.newQty]] }));
       if (notesCol >= 0) values.push({ range: `Orders!${colLetter(notesCol + 1)}${order.rowNumber}`, values: [[[oldNotes, noteLine].filter(Boolean).join('\n')]] });
       if (values.length) await sheetsBatchUpdateValues(cfg.spreadsheetId, values, token);
@@ -2407,19 +2586,17 @@
       if (deadLines.length) requests.push(...buildDeleteRowRequests(await ensureSheetId(cfg, 'OrderLines'), deadLines.map(l => l.rowNumber)));
       if (deadAllocs.length) requests.push(...buildDeleteRowRequests(await ensureSheetId(cfg, 'Allocations'), deadAllocs.map(a => a.rowNumber)));
       if (requests.length) await sheetsBatchUpdate(cfg.spreadsheetId, requests, token);
-      await refreshAfterAllocationChange(order.obj.ID);
-      showToast(`${plural(trimmed.length, 'line')} cut down${dropped.length ? `, ${plural(dropped.length, 'line')} dropped` : ''}`, 'ok', {
-        undo: async () => {
-          await loadAll(); // dropped lines shifted the rows below them
-          const rowOf = id => orderLinesData.find(r => r.obj.ID === id)?.rowNumber;
-          const back = trimmed.filter(x => rowOf(x.line.obj.ID)).map(x => ({ range: `OrderLines!D${rowOf(x.line.obj.ID)}`, values: [[x.was]] }));
-          if (notesCol >= 0) back.push({ range: `Orders!${colLetter(notesCol + 1)}${order.rowNumber}`, values: [[oldNotes]] });
-          if (back.length) await sheetsBatchUpdateValues(cfg.spreadsheetId, back, token);
-          await restoreRows([['OrderLines', deadLines], ['Allocations', deadAllocs]], order.obj.ID);
-        }
-      });
-    } catch (err) {
-      setDlgStatus('Error: ' + err.message, 'error');
+      const undo = async () => {
+        await loadAll(); // dropped lines shifted the rows below them
+        const rowOf = id => orderLinesData.find(r => r.obj.ID === id)?.rowNumber;
+        const orderRow = ordersData.find(r => r.obj.ID === order.obj.ID)?.rowNumber || order.rowNumber;
+        const back = trimmed.filter(x => rowOf(x.line.obj.ID)).map(x => ({ range: `OrderLines!D${rowOf(x.line.obj.ID)}`, values: [[x.was]] }));
+        if (notesCol >= 0) back.push({ range: `Orders!${colLetter(notesCol + 1)}${orderRow}`, values: [[oldNotes]] });
+        if (back.length) await sheetsBatchUpdateValues(cfg.spreadsheetId, back, token);
+        await restoreRows([['OrderLines', deadLines], ['Allocations', deadAllocs]], order.obj.ID);
+      };
+      undo.message = `${plural(trimmed.length, 'line')} cut down${dropped.length ? `, ${plural(dropped.length, 'line')} dropped` : ''}`;
+      return undo;
     }
   }
 
@@ -2501,7 +2678,28 @@
     } catch (err) { /* best-effort — the Status dropdown in the dialog still works manually */ }
   }
 
+  // Moving an order on to Packed or Dispatched by hand skips the screens
+  // that check it — so say what's being skipped first. Unweighed cheese
+  // matters most: the order can't be invoiced until every piece is weighed.
+  function skippedChecks(order, newStatus) {
+    const rank = s => ORDER_STATUSES.indexOf(s);
+    if (!['Packed', 'Dispatched'].includes(newStatus) || rank(newStatus) <= rank(order.obj.STATUS || 'New')) return [];
+    const f = cardFlags(order.obj, productByCodeMap());
+    return [
+      f.toWeigh ? `${plural(f.toWeigh, 'cheese piece')} not weighed — it can't be invoiced until ${f.toWeigh === 1 ? 'it is' : 'they are'}` : '',
+      f.short ? `${plural(f.short, 'line')} short of stock` : '',
+      f.awaiting.length ? `still waiting on ${f.awaiting.join(', ')}` : '',
+      newStatus === 'Dispatched' && order.obj.STATUS !== 'Packed' ? 'never marked packed' : ''
+    ].filter(Boolean);
+  }
+
   async function handleStatusChange(order, newStatus) {
+    const skipped = skippedChecks(order, newStatus);
+    if (skipped.length && !confirm(`${order.obj.ID} isn't ready to be ${newStatus.toLowerCase()}:\n\n• ${skipped.join('\n• ')}\n\nMark it ${newStatus.toLowerCase()} anyway?`)) {
+      const sel = form.querySelector('#ord_statusSel');
+      if (sel) sel.value = order.obj.STATUS || 'New';
+      return;
+    }
     const cfg = await ensureAuth(setDlgStatus);
     if (!cfg) return;
     setDlgStatus('Updating status...');

@@ -54,7 +54,7 @@ function productThumb(prod, size) {
   const url = productPhoto(prod);
   const cls = `pthumb${size ? ' pthumb-' + size : ''}`;
   return url
-    ? `<img class="${cls}" src="${escapeHtml(url)}" alt="" loading="lazy" onerror="this.removeAttribute('src')">`
+    ? `<img class="${cls}" src="${escapeHtml(url)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'), { className: this.className }))">`
     : `<span class="${cls}"></span>`;
 }
 
@@ -117,7 +117,7 @@ function attachOrderHoverCard(container, selector, build) {
     // for every row it crosses.
     timer = setTimeout(() => {
       const d = build(el);
-      if (!d || current !== el) return;
+      if (!d || current !== el || !el.isConnected || document.querySelector('dialog[open]')) return;
       hoverCardEl.innerHTML = hoverCardHtml(d);
       hoverCardEl.classList.add('show');
       positionHoverCard(lastX, lastY);
@@ -132,6 +132,11 @@ function attachOrderHoverCard(container, selector, build) {
   });
   container.addEventListener('click', hide);
   window.addEventListener('scroll', hide, { passive: true });
+  // A list redrawn under the pointer (a board refresh, a dialog opening over
+  // it) removes the hovered row without a mouseout — the card would stay up.
+  new MutationObserver(() => { if (current && !current.isConnected) hide(); }).observe(container, { childList: true, subtree: true });
+  document.addEventListener('mousedown', e => { if (current && !hoverCardEl.contains(e.target)) hide(); }, true);
+  document.addEventListener('keydown', hide, true);
 }
 
 // The stock lines under a product in the order and PO pickers, from one

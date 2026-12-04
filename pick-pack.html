@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=62">
+<link rel="stylesheet" href="css/style.css?v=63">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -29,11 +29,11 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=4"></script>
-<script src="js/product-ui.js?v=5"></script>
+<script src="js/util.js?v=5"></script>
+<script src="js/product-ui.js?v=6"></script>
 <script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/lists-data.js?v=10"></script>
+<script src="js/lists-data.js?v=11"></script>
 <script>
   // Pick & pack on a phone: one delivery day's orders, one order at a time,
   // each line ticked as it goes in the basket (Pick) or the box (Pack). A
@@ -155,7 +155,8 @@
     const today = localIso();
     const counts = {};
     dayOrders().forEach(o => { counts[o['DELIVERY DATE']] = 0; });
-    Object.keys(counts).forEach(d => { counts[d] = ordersFor(d).filter(o => !orderDone(o)).length; });
+    // Packing counts packed orders too: they're still to dispatch from here.
+    Object.keys(counts).forEach(d => { counts[d] = ordersFor(d).filter(o => mode === 'pack' || !orderDone(o)).length; });
     if (!(day in counts)) counts[day] = 0;
     const dates = Object.keys(counts).sort();
     return `<div class="day-chips pp-days">${dates.map(d => `<button type="button" class="day-chip${d === day ? ' on' : ''}${d < today ? ' pp-late' : ''}" data-day="${d}" aria-pressed="${d === day}">${escapeHtml(d === today ? 'Today' : fmtDateShort(d))} <span>${counts[d]}</span></button>`).join('')}</div>`;
@@ -334,8 +335,10 @@
       if (mode === 'pack' && boxTimer) await saveBoxes(o);
       const status = mode === 'pick' ? statusAfterPick(o) : 'Packed';
       await setOrderStatuses(sid(), [o], () => status);
-      showToast(`${o.CUSTOMER}: ${status === 'Cut' ? 'picked (cheese already weighed)' : status.toLowerCase()}`);
-      openId = '';
+      // Straight on to the next order still to do on this day, in packing order.
+      const next = ordersFor(day).find(x => x.ID !== o.ID && !orderDone(x) && (mode === 'pack' ? ['Picked', 'Cut'].includes(x.STATUS) : x.STATUS === 'Allocated'));
+      showToast(`${o.CUSTOMER}: ${status === 'Cut' ? 'picked (cheese already weighed)' : status.toLowerCase()}${next ? ` · next: ${next.CUSTOMER}` : ''}`);
+      openId = next ? next.ID : '';
       render();
       window.scrollTo(0, 0);
     } catch (err) {

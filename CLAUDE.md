@@ -81,7 +81,8 @@ models, sheet schemas, or conventions between the two.
   "Mark picked" once all are ticked (`statusAfterPick()`). Pack lists every
   line with weights and a box stepper (BOXES); "Mark packed" needs every tick,
   a box count and no `packBlocker()`. A packed order gets "Mark dispatched"
-  (and the list "Mark N packed orders dispatched"), with Undo. Today's phone
+  (and the list "Mark N packed orders dispatched"), with Undo. After Mark
+  picked / packed the next order still to do opens by itself. Today's phone
   tiles and the pipeline link here; picking.html / lists.html stay the
   printed lists.
 
@@ -89,10 +90,16 @@ models, sheet schemas, or conventions between the two.
   hasn't arrived (`awaitingPos()` / `packLines()`'s `awaiting` in
   `js/lists-data.js`) blocks Mark picked, the Picking list's button,
   `packBlocker()` ("Waiting on PO…") and the Xero export, and the card's next
-  action becomes "Wait or send short". **Send what we have**
-  (`handleSendWhatWeHave()` in `orders.html`, in the order's alloc bar) trims
+  action becomes "Waiting on PO… · due Tue", or "PO late · send short?" once
+  the PO is overdue. **Send what we have** (in the order's alloc bar) first
+  shows what goes (`showSendShortPreview()`), then `sendShortCore()` trims
   each line to what's on shelf lots, drops lines with nothing, releases the
-  PO reservations and notes "Sent short: …" — with Undo.
+  PO reservations and notes "Sent short: …" — with Undo. Changing an order's
+  status past checks it hasn't passed (unweighed, short, awaiting a PO, never
+  packed — `skippedChecks()`) asks first.
+- **Catch weight in packing:** `packLines()` counts a catch-weight line's
+  need as weighed kilos plus nominal for pieces not yet weighed, so a light
+  ham isn't "short".
 
 - **Minimum shelf life on delivery:** a lot is only allocated if it has at
   least `minLifeDays(customer)` days left on the delivery date — Customers'
@@ -108,18 +115,27 @@ models, sheet schemas, or conventions between the two.
 
 - **Pipeline cards carry their next action** (`nextAction()` in
   `orders.html`): Allocate (done on the card, as "Allocate all"), or "Fix
-  short lines" when nothing more can be taken; Pick / Weigh / Pack link to
+  short lines" when nothing more can be taken (`canAllocateAll()` asks
+  `autoAllocate()` itself, so a scrap smaller than a whole piece doesn't count); Pick / Weigh / Pack link to
   that order on `pick-pack.html` or the cutting screen; Dispatch is done on
   the card with Undo. Cards flag a late order ("Late · was due …") and a late
   PO it waits on, and the board opens on a late day from the last 7 days.
   **Replace** offers similar products first (`similarity()`: same product,
   then same category and maker/supplier) and caps the quantity at free stock.
+  The New column's head carries bulk buttons (`bulkCandidates()`): **Allocate
+  all N** (`boardAllocateAll()`, one shared FEFO pool, one write) and **Send N
+  short** (`boardSendShortAll()`, a confirm listing each order, one Undo for
+  all) for orders stuck short or late on a PO.
 
 - **New Order helpers:** recent-customer chips and "Repeat last order"
   (`repeatLastOrder()`, lots re-planned); the default week follows the
   customer's usual day (`defaultDeliveryWeek()`: this week while that day is
   2+ days off, or tomorrow before noon) until a week is clicked. After placing,
-  the board jumps to the order's day and highlights its card.
+  the board jumps to the order's day and highlights its card. A customer who
+  already has an undispatched order that day gets a warning
+  (`sameDayOrder()`) with "Add to ORD… instead" (`addDraftToOrder()`: opens
+  that order in Edit order with the draft merged in); placing a second one
+  anyway asks first.
 
 - **Warehouse lists share `js/lists-data.js`:** `pick-pack.html`, `cutting-list.html`,
   `picking.html`, `lists.html` (Packing) and `day-sheet.html` all load through
@@ -140,12 +156,15 @@ models, sheet schemas, or conventions between the two.
   "Tidy up" alert linking `cleanup.html`, which closes them in bulk: Mark
   dispatched, Write off (an `ADJUSTMENT` Allocations row for what's left),
   Cancel (`cancelPurchaseOrder()`), Abandon (StockTakes STATUS `Abandoned`).
-  `shelfLots()` there is the free stock per lot both pages use. Today puts a
-  late run (last 7 days, still to send) first, and its Invoice step lists
+  `shelfLots()` there is the free stock per lot both pages use. Today's run
+  is today's or the next one ahead (`pickRuns()`); open days from the last 7
+  days are `late` and show as a "Late · Thu 31 Dec · N orders still to send"
+  banner above it (`lateRunsHtml()`). Its Invoice step lists
   dispatched orders not yet exported: `markXeroExported()` /
   `xeroExportedMap()` in `js/util.js` remember exports **in this computer's
   localStorage**, and the export dialog unticks them (`lists.html?xero=1`
-  opens it).
+  opens it). The export also carries the week before's dispatched orders not
+  yet exported ("+ N from the week before").
 
 - **Installable:** `manifest.webmanifest` plus the `img/icon-*.png` icons, linked
   from every page's head (add those three lines to any new page). There's no
@@ -221,10 +240,16 @@ models, sheet schemas, or conventions between the two.
   in each line's received qty/lot/best-before. Both call
   `receivePurchaseOrder()` in `js/receive.js` (both then offer a new PO for
   whatever didn't arrive: `receiveShortfalls()` → `reorderHref()`, opening
-  `purchase-orders.html?reorder=SUPPLIER&from=PO&lines=CODE:QTY:UNIT,…`), one all-or-nothing
+  `purchase-orders.html?reorder=SUPPLIER&from=PO&lines=CODE:QTY:UNIT,…&note=`), one all-or-nothing
   `spreadsheets.batchUpdate` that re-reads the PO first and writes nothing if
   it's no longer Ordered. `receiving.html` keeps typed entries in localStorage
   until the confirm succeeds, because signal in the fridge can't be relied on.
+  An odd quantity is only kept via the warning's "Yes, X came" button, and the
+  done screen offers to allocate orders still short of what just came in.
+  Purchase Orders' **To order** panel (`shortfalls()`, `#toorder`; Today's
+  "short of stock" alert links it) lists what undispatched orders are short
+  of plus products under their Reorder threshold, by default supplier, each
+  with "Start PO".
 - **Stock on hand** is never stored: it's each Deliveries batch's received
   qty minus its Allocations. `computeStockByProduct()` in `js/stock-calc.js`
   is the shared version (Products' cards use it); `computeStockPosition()`

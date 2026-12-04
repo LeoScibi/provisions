@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=62">
+<link rel="stylesheet" href="css/style.css?v=63">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -26,6 +26,7 @@
   </div>
 
   <div id="poCard" style="display:none;">
+    <div id="toOrder"></div>
     <div class="panel-h" style="border:none; background:none; padding:0 0 8px;">
       <h3 style="text-transform:none; letter-spacing:normal; font-size:15px; color:var(--ink); font-weight:600;">Purchase Orders</h3>
       <button type="button" class="btn add-btn sm" id="newPoBtn" style="margin:0;">+ New PO</button>
@@ -48,9 +49,9 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=4"></script>
+<script src="js/util.js?v=5"></script>
 <script src="js/stock-calc.js?v=5"></script>
-<script src="js/product-ui.js?v=5"></script>
+<script src="js/product-ui.js?v=6"></script>
 <script src="js/supplier-products.js?v=1"></script>
 <script src="js/dialog-guard.js?v=1"></script>
 <script src="js/daterange.js?v=1"></script>
@@ -220,6 +221,7 @@
       ordersData = toRowObjects(orderRows).map(r => r.obj);
       orderLinesData = toRowObjects(lineRows).map(r => r.obj);
       renderTable();
+      renderToOrder();
       setStatus(`Loaded ${poRowsData.length} purchase order(s).`, 'ok');
       checkDeepLink();
     } catch (err) {
@@ -257,6 +259,85 @@
     }).join('');
   }
 
+  // ---- what to order: customer orders the shelf and open POs can't cover ----
+  //
+  // Every undispatched order line's shortfall (what it needs less what's
+  // allocated to it, PO reservations included), by the product stock is
+  // bought as — a cut portion needs kilos of its whole wheel — grouped by
+  // that product's default supplier, each with "Start PO" (reorderHref() in
+  // js/receive.js). Products' Reorder threshold adds anything whose free
+  // stock has fallen under it.
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
+  function shortfalls() {
+    const open = new Map(ordersData.filter(o => o.STATUS !== 'Dispatched').map(o => [o.ID, o]));
+    const allocated = {};
+    allocationsData.forEach(a => { allocated[a['ORDER LINE ID']] = (allocated[a['ORDER LINE ID']] || 0) + (parseFloat(a['QTY ALLOCATED']) || 0); });
+    const byCode = {};
+    orderLinesData.forEach(l => {
+      const order = open.get(l['ORDER ID']);
+      const p = productOf(l['PRODUCT CODE']);
+      if (!order || !p) return;
+      const qty = parseFloat(l['QTY ORDERED']) || 0;
+      const parent = p['Cut from (code)'] ? productOf(p['Cut from (code)']) : null;
+      const stock = parent || p;
+      const nominal = parseFloat(p['Nominal weight (kg)']) || 0;
+      // In the stock product's own unit: pieces of a per-kg item are its nominal kilos.
+      const need = l.UNIT === 'pc' && stock['Pricing basis'] === 'Per kg' && nominal ? qty * nominal : qty;
+      const short = roundQty(need - (allocated[l.ID] || 0));
+      if (short <= 0.0001) return;
+      const code = stock['Product code'];
+      const e = byCode[code] = byCode[code] || { code, p: stock, qty: 0, orders: new Set(), first: '' };
+      e.qty = roundQty(e.qty + short);
+      e.orders.add(order.ID);
+      const d = order['DELIVERY DATE'] || '';
+      if (d && (!e.first || d < e.first)) e.first = d;
+    });
+    // Under its reorder threshold (free stock, with what's arriving on open POs).
+    stockPos = computeStockPosition({ deliveries: deliveriesData, allocations: allocationsData, orders: ordersData, orderLines: orderLinesData,
+      purchaseOrders: poRowsData.map(r => r.obj), poLines: polRowsData.map(r => r.obj) });
+    products.forEach(p => {
+      const min = parseFloat(p['Reorder threshold']);
+      if (!(min > 0) || (p.Active || 'Yes') === 'No' || (p['Cut from (code)'] || '').trim()) return;
+      const pos = stockPos[p['Product code']] || {};
+      const have = (pos.free || 0) + (pos.incoming || []).reduce((t, x) => t + (parseFloat(x.qty) || 0), 0);
+      if (have >= min) return;
+      const e = byCode[p['Product code']] = byCode[p['Product code']] || { code: p['Product code'], p, qty: 0, orders: new Set(), first: '' };
+      e.low = { have: roundQty(have), min };
+      e.qty = Math.max(e.qty, roundQty(min - have));
+    });
+    const bySupplier = {};
+    Object.values(byCode).forEach(e => {
+      const sup = e.p['Default supplier'] || 'No supplier set';
+      (bySupplier[sup] = bySupplier[sup] || []).push(e);
+    });
+    return Object.entries(bySupplier).sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([supplier, items]) => ({ supplier, items: items.sort((a, b) => (a.first || '9').localeCompare(b.first || '9') || a.p['Product name'].localeCompare(b.p['Product name'])) }));
+  }
+
+  function renderToOrder() {
+    const box = document.getElementById('toOrder');
+    const groups = shortfalls();
+    const n = groups.reduce((s, g) => s + g.items.length, 0);
+    if (!n) { box.innerHTML = ''; return; }
+    const unitOf = p => p['Pricing basis'] === 'Per kg' ? 'kg' : 'pc';
+    // A supplier's next open PO not sent yet would be the place to add it; a
+    // new PO is the simple, always-right answer, so that's what the button does.
+    box.innerHTML = `
+      <div class="panel to-order" id="toorder">
+        <div class="panel-h"><h3>To order</h3><span class="muted">${plural(n, 'product')} short for customer orders or under their reorder level</span></div>
+        ${groups.map(g => `
+          <div class="to-order-sup">
+            <div class="to-order-h"><strong>${escapeHtml(g.supplier)}</strong>
+              ${g.supplier !== 'No supplier set' ? `<a class="btn sm" href="${escapeHtml(reorderHref(g.supplier, '', g.items.map(e => ({ code: e.code, qty: e.qty, unit: unitOf(e.p) }))))}&note=${encodeURIComponent('For short customer orders')}">Start PO · ${plural(g.items.length, 'item')}</a>` : ''}</div>
+            <table class="to-order-t"><tbody>${g.items.map(e => `
+              <tr><td>${productCell(e.p, `${escapeHtml(e.p['Product name'])}<div class="muted small">${escapeHtml(e.code)}</div>`)}</td>
+                <td class="num">${escapeHtml(qtyUnit(e.qty, unitOf(e.p)))}</td>
+                <td class="muted">${e.orders.size ? `${plural(e.orders.size, 'order')} · first ${escapeHtml(fmtDateShort(e.first))}` : ''}${e.low ? `${e.orders.size ? ' · ' : ''}under reorder level (${escapeHtml(qtyUnit(e.low.have, unitOf(e.p)))} of ${escapeHtml(qtyUnit(e.low.min, unitOf(e.p)))})` : ''}</td></tr>`).join('')}
+            </tbody></table>
+          </div>`).join('')}
+      </div>`;
+  }
+
   document.getElementById('poTable').addEventListener('click', (e) => {
     const tr = e.target.closest('tr[data-id]');
     if (tr) openViewDialog(tr.dataset.id);
@@ -274,7 +355,7 @@
         const [code, qty, unit] = x.split(':');
         return { code, name: productName(code), qty: parseFloat(qty) || 0, unit: unit || 'kg' };
       }).filter(l => l.qty > 0 && productOf(l.code));
-      renderCreateForm({ supplier: reorder, lines, notes: params.get('from') ? `Re-order of what didn't arrive on ${params.get('from')}` : '' });
+      renderCreateForm({ supplier: reorder, lines, notes: params.get('note') || (params.get('from') ? `Re-order of what didn't arrive on ${params.get('from')}` : '') });
       dialogEl.showModal();
       guard.arm();
       return;

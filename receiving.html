@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=62">
+<link rel="stylesheet" href="css/style.css?v=63">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -30,8 +30,8 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=4"></script>
-<script src="js/product-ui.js?v=5"></script>
+<script src="js/util.js?v=5"></script>
+<script src="js/product-ui.js?v=6"></script>
 <script src="js/supplier-products.js?v=1"></script>
 <script src="js/cuts.js?v=3"></script>
 <script src="js/receive.js?v=3"></script>
@@ -48,7 +48,7 @@
   let session = null;   // the PO being checked: { po, lines, open }
   let view = 'list';    // list | check | review | done
   let result = null;    // what the last confirm did, for the done view
-  const warned = {};    // line index -> the odd-looking qty already warned about
+  const qtySure = {};   // line index -> the odd-looking qty confirmed with its own button
 
   const out = document.getElementById('out');
   const deskQuery = window.matchMedia('(min-width: 900px)');
@@ -278,7 +278,7 @@
 
   function lineSummary(line) {
     if (line.missing) return 'Not delivered';
-    return receivedLots(line).map(l => escapeHtml(`${qtyUnit(parseQty(l.qty), line.unit)} · ${l.lot} · BB ${fmtDateShort(l.bbe)}`)).join('<br>');
+    return receivedLots(line).map(l => escapeHtml(`${qtyUnit(parseQty(l.qty), line.unit)} · ${l.lot} · BB ${l.bbe ? new Date(l.bbe + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}`)).join('<br>');
   }
 
   function lotHtml(line, li, lot, lj) {
@@ -491,13 +491,39 @@
       <div class="gi-bar"><button type="button" class="btn gi-next" id="confirmBtn">Confirm delivery</button></div>`;
   }
 
+  // Orders still short of something this delivery brought (read after it was
+  // saved): the board's "Allocate all" can now fill them.
+  function coverableOrders(codes) {
+    const got = new Set(codes || []);
+    if (!got.size) return [];
+    const allocated = {};
+    data.allocs.forEach(({ obj: a }) => { allocated[a['ORDER LINE ID']] = (allocated[a['ORDER LINE ID']] || 0) + (parseFloat(a['QTY ALLOCATED']) || 0); });
+    const open = new Map(data.orders.filter(r => !['Dispatched'].includes(r.obj.STATUS)).map(r => [r.obj.ID, r.obj]));
+    const out = new Map();
+    data.orderLines.forEach(({ obj: l }) => {
+      const o = open.get(l['ORDER ID']);
+      const p = data.productByCode[l['PRODUCT CODE']];
+      if (!o || !p) return;
+      const stock = p['Cut from (code)'] || l['PRODUCT CODE'];
+      if (!got.has(stock)) return;
+      const qty = parseFloat(l['QTY ORDERED']) || 0, nominal = parseFloat(p['Nominal weight (kg)']) || 0;
+      const sp = data.productByCode[stock] || p;
+      const need = l.UNIT === 'pc' && sp['Pricing basis'] === 'Per kg' && nominal ? qty * nominal : qty;
+      if ((allocated[l.ID] || 0) + 0.0001 < need) out.set(o.ID, o);
+    });
+    return [...out.values()];
+  }
+
   function doneHtml() {
-    const { poId, supplier, filled, short, already, shortfalls = [] } = result;
+    const { poId, supplier, filled, short, already, shortfalls = [], codes } = result;
+    const fillable = already ? [] : coverableOrders(codes);
+    const day = fillable.map(o => o['DELIVERY DATE']).filter(Boolean).sort()[0];
     return `
       <section class="panel gi-done">
         <div class="gi-done-tick" aria-hidden="true">✓</div>
         <strong>${escapeHtml(supplier)}${already ? `: already ${escapeHtml(already.toLowerCase())}` : ' checked in'}</strong>
         <div class="muted"><span class="code">${escapeHtml(poId)}</span>${already ? ' · nothing more was saved' : filled ? ` · ${filled} order allocation${filled === 1 ? '' : 's'} filled from it` : ''}</div>
+        ${fillable.length ? `<div class="gi-fill">${fillable.length === 1 ? `${escapeHtml(fillable[0].CUSTOMER)}'s order is` : `${fillable.length} orders are`} still short of something that just came in. <a href="orders.html${day ? '?day=' + day : ''}">Allocate ${fillable.length === 1 ? 'it' : 'them'} →</a></div>` : ''}
         ${short?.length ? `<div class="cp-warn" style="margin-top:12px; text-align:left;">Not enough arrived for ${short.map(id => `<a href="orders.html?open=${encodeURIComponent(id)}" style="color:inherit; text-decoration:underline;">${escapeHtml(id)}</a>`).join(', ')}. Re-allocate or replace those lines.</div>` : ''}
       </section>
       <div class="gi-bar">
@@ -514,19 +540,20 @@
       : view === 'done' ? doneHtml() : (desk ? deskListHtml() : listHtml());
   }
 
+  // `msg`: text, or { html } for a warning with its own button.
   function showWarn(li, msg) {
     const el = out.querySelector(`[data-warn="${li}"]`);
     if (!el) return;
-    el.textContent = msg;
+    if (msg && msg.html) el.innerHTML = msg.html; else el.textContent = msg || '';
     el.hidden = !msg;
   }
 
   // Moves on from a line, once its lots are complete. A quantity a long way
-  // from the order (872 for 8.72) needs a second tap, as a weight does on the
-  // cutting screen.
+  // from the order (872 for 8.72, 1 of 48) is only taken with the warning's
+  // own "Yes" button — tapping on, or Enter, never confirms it (as a weight on
+  // the cutting screen).
   function lineProblem(li) {
     const line = session.lines[li];
-    const again = isDesk() ? 'Click Review again' : 'Tap again';
     const filled = line.lots.filter(l => parseQty(l.qty) > 0 || (l.lot || '').trim() || l.bbe);
     if (!line.lots.some(l => parseQty(l.qty) > 0)) return 'Enter the quantity, or mark it "Didn\'t arrive".';
     for (const l of filled) {
@@ -535,9 +562,9 @@
       if (!l.bbe) return 'Enter the best-before date from the label.';
     }
     const total = Math.round(line.lots.reduce((s, l) => s + parseQty(l.qty), 0) * 1000) / 1000;
-    if (line.ordered && Math.abs(total - line.ordered) / line.ordered > 0.25 && warned[li] !== total) {
-      warned[li] = total;
-      return `${qtyUnit(total, line.unit)} is a long way from the ${qtyUnit(line.ordered, line.unit)} ordered. ${again} if that's right.`;
+    if (line.ordered && Math.abs(total - line.ordered) / line.ordered > 0.25 && qtySure[li] !== total) {
+      return { html: `${escapeHtml(qtyUnit(total, line.unit))} is a long way from the ${escapeHtml(qtyUnit(line.ordered, line.unit))} ordered. Check the count.
+        <button type="button" class="btn sm gi-sure" data-qty-sure="${li}" data-total="${total}">Yes, ${escapeHtml(qtyUnit(total, line.unit))} came</button>` };
     }
     return '';
   }
@@ -576,7 +603,8 @@
       const res = await receivePurchaseOrder(getStoredConfig().spreadsheetId, poId, lines);
       clearDraft(poId);
       const shortfalls = receiveShortfalls(session.lines.map(l => ({ ...l, lots: l.missing ? [] : l.lots })));
-      result = { poId, supplier, shortfalls, ...res };
+      const codes = session.lines.filter(l => !l.missing && receivedLots(l).length).map(l => l.code);
+      result = { poId, supplier, shortfalls, codes, ...res };
       history.replaceState({}, '', 'receiving.html');
       session = null;
       view = 'done';
@@ -634,6 +662,14 @@
     }
     const next = t.closest('[data-next]');
     if (next) { checkLine(parseInt(next.dataset.next, 10)); return; }
+    const sure = t.closest('[data-qty-sure]');
+    if (sure) {
+      const li = parseInt(sure.dataset.qtySure, 10);
+      qtySure[li] = parseFloat(sure.dataset.total);
+      showWarn(li, '');
+      if (!isDesk()) checkLine(li);
+      return;
+    }
     const addLot = t.closest('[data-add-lot]');
     if (addLot) {
       const line = session.lines[parseInt(addLot.dataset.addLot, 10)];

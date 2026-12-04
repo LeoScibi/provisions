@@ -1087,6 +1087,8 @@ select.cp-lot{margin-top:6px;width:auto;max-width:100%;min-height:36px;font-size
 .gi-done{padding:28px 18px;text-align:center;font-size:14px}
 .gi-done strong{display:block;font-size:17px;margin-bottom:4px}
 .gi-done-tick{color:var(--ok);font-size:34px;font-weight:700;line-height:1;margin-bottom:10px}
+.gi-fill{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--paper);text-align:left;font-size:13.5px}
+.gi-fill a{color:inherit;font-weight:700}
 @media (min-width:641px){#receivingCard{max-width:560px}}
 /* Goods in on a desktop: the PO list and the check are tables. */
 #receivingCard.gi-wide{max-width:1180px}
@@ -1224,6 +1226,9 @@ a.alert-chip:hover{filter:brightness(.97)}
 .todo{display:flex;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:12px;background:var(--paper);color:var(--ink);text-decoration:none;font-weight:600;font-size:13.5px}
 .todo.warn{background:var(--warn-bg);color:#8F320B}
 .todo:hover{filter:brightness(.97)}
+.todo.late-run{margin-top:10px;font-weight:500}
+.todo.late-run b{font-weight:700}
+.todo.late-run.phone{grid-column:1/-1;margin:0}
 .gi-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--hair)}
 .gi-row:last-of-type{border-bottom:0}
 .gi-main{flex:1;min-width:0;display:flex;align-items:baseline;gap:12px;color:var(--ink);text-decoration:none}
@@ -1278,6 +1283,12 @@ a.alert-chip:hover{filter:brightness(.97)}
 .col-acts{display:flex;flex-wrap:wrap;gap:6px;padding:0 2px 8px;border-bottom:1px solid var(--line)}
 .col-act{display:inline-flex;align-items:center;padding:6px 10px;border-radius:999px;background:var(--white);border:1px solid var(--line);color:var(--brand-deep);font-size:12.5px;font-weight:600;text-decoration:none}
 .col-act:hover{border-color:var(--brand)}
+button.col-act{cursor:pointer;font-family:inherit}
+.col-act.primary{background:var(--brand-deep);border-color:var(--brand-deep);color:#fff}
+.col-act:disabled{opacity:.6;cursor:wait}
+.send-preview{margin:0 0 12px;padding:12px 14px;border-radius:12px;background:var(--warn-bg);color:#5a2a0c;font-size:13px;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;justify-content:space-between}
+.send-preview ul{margin:6px 0 0;padding-left:18px}
+.send-preview-b{display:flex;gap:8px}
 .col-hint{font-size:12.5px;color:var(--steel);padding:6px 2px}
 .ocard{min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;text-align:left;padding:12px;border-radius:12px;background:var(--white);box-shadow:0 1px 2px rgb(28 33 48 / .06);transition:box-shadow .15s}
 .ocard{cursor:pointer}
@@ -1286,6 +1297,7 @@ a.alert-chip:hover{filter:brightness(.97)}
 .cust-help:empty{display:none}
 .cust-help .day-chip{font-size:12px;padding:3px 9px}
 .cust-help-l{font-size:12px;color:var(--steel)}
+.cust-dup{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 10px;border-radius:10px;background:var(--warn-bg);color:#8F320B;font-size:12.5px}
 .sl-blocker{font-size:12px}
 .cp-sure{margin-left:6px}
 .ocard:hover{box-shadow:var(--shadow)}
@@ -1383,3 +1395,11 @@ a.alert-chip:hover{filter:brightness(.97)}
 .pp-why{text-align:center;font-size:13px}
 .pp-print{font-size:13px;margin-top:16px}
 @media (min-width:641px){#ppCard{max-width:640px}}
+/* Purchase Orders: what to order for short customer orders */
+.to-order{margin-bottom:18px}
+.to-order .panel-h{gap:10px;align-items:baseline}
+.to-order-sup{padding:10px 16px;border-top:1px solid var(--line)}
+.to-order-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.to-order-t{width:100%}
+.to-order-t td{padding:5px 8px;border:none;font-size:13px;vertical-align:middle}
+.to-order-t td.num{white-space:nowrap;font-family:var(--mono, 'Roboto Mono', monospace)}

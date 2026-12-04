@@ -337,6 +337,14 @@ function packLines(order) {
       return out;
     }, []);
     const allocated = lots.reduce((s, x) => s + x.qty, 0);
+    // A catch-weight line (a ham ordered in kilos) needs what its weighed
+    // pieces actually weighed, plus nominal for any not weighed yet — so a
+    // piece a little under nominal isn't "short" (lineNeed() in orders.html).
+    const cuts = data.cutsOfLine[l.ID] || [];
+    const src = cuts.length ? weighSource(l, data.productByCode) : null;
+    const need = src && src.catchWeight
+      ? Math.max(0, linePieces(l, src).count - cuts.length) * src.perUnit + sumCutWeight(cuts)
+      : ordered;
     // Fewest days left on delivery among its lots, when under the customer's
     // minimum (lifeCutoff() in js/util.js) — a warning, not a block.
     const delivery = order['DELIVERY DATE'];
@@ -351,7 +359,7 @@ function packLines(order) {
       qty: ordered, unit: l.UNIT,
       isCut, lots,
       weighed: sumCutWeight(data.cutsOfLine[l.ID]),
-      short: !isCut && allocated + 0.0001 < ordered,
+      short: !isCut && allocated + 0.001 < need,
       // Of what's allocated, how much is reserved on POs not received yet.
       awaiting: lots.reduce((s, x) => s + (x.awaiting ? x.qty : 0), 0),
       held: lots.some(x => x.hold),
