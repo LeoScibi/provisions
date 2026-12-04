@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -60,12 +60,12 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/checklists.js?v=1"></script>
-<script src="js/lists-data.js?v=9"></script>
+<script src="js/lists-data.js?v=10"></script>
 <script src="js/cleanup.js?v=1"></script>
 <script>
   const signInBtn = document.getElementById('signInBtn');
@@ -154,13 +154,16 @@
     };
   }
 
-  // Today's run if today has open orders, else the next date that does; then
-  // the delivery date after it. Earlier days still not dispatched are an alert.
+  // A run from the last week that still isn't all dispatched comes first (it
+  // went late and still has to go); else today's run if today has open orders,
+  // else the next date that does; then the delivery date after it. Older days
+  // are left to Tidy up (js/cleanup.js).
   function pickRuns() {
     const today = todayIso();
     const dates = [...new Set(data.orders.map(o => o['DELIVERY DATE']).filter(Boolean))].sort();
     const hasOpen = d => data.orders.some(o => o['DELIVERY DATE'] === d && statusOf(o) !== 'Dispatched');
-    const first = hasOpen(today) ? today : dates.find(d => d > today && hasOpen(d)) || (dates.includes(today) ? today : null);
+    const late = dates.find(d => d < today && hasOpen(d) && cleanupDaysAgo(d) <= OLD_ORDER_DAYS);
+    const first = late || (hasOpen(today) ? today : dates.find(d => d > today && hasOpen(d)) || (dates.includes(today) ? today : null));
     const second = first ? dates.find(d => d > first) : null;
     return { first, second };
   }
@@ -203,7 +206,7 @@
           <div class="empty-title">Nothing to send out yet</div>
           <div class="empty-sub">Orders you place show up here, step by step, for the day they're delivered.</div>
           <a href="orders.html?new=1" class="btn sm">+ New order</a>
-        </div>`;
+        </div>${invoiceTodo()}`;
       return;
     }
     const d = run.date;
@@ -211,23 +214,36 @@
     // The first step with something waiting is the one to do now.
     const steps = [
       run.allocate.length ? { title: 'Allocate stock', sub: `${plural(run.allocate.length, 'order')} not fully covered`, count: run.allocate.length, href: `orders.html${q}`, action: 'Open orders' } : null,
-      { title: 'Pick', sub: `${plural(run.pick.length, 'order')} allocated, ready to pick`, count: run.pick.length, href: `picking.html${q}`, action: 'Picking list' },
+      { title: 'Pick', sub: `${plural(run.pick.length, 'order')} allocated, ready to pick · <a href="picking.html${q}">print the list</a>`, count: run.pick.length, href: `pick-pack.html${q}&mode=pick`, action: 'Pick' },
       { title: 'Weigh cuts', sub: `${plural(run.toWeigh, 'piece')} across ${plural(run.weighOrders, 'order')}`, count: run.toWeigh, href: `cutting.html${q}`, action: 'Weigh cuts' },
-      { title: 'Pack', sub: `${plural(run.pack.length, 'order')} picked and weighed`, count: run.pack.length, href: `lists.html${q}`, action: 'Packing slips' },
+      { title: 'Pack', sub: `${plural(run.pack.length, 'order')} picked and weighed · <a href="lists.html${q}">packing slips</a>`, count: run.pack.length, href: `pick-pack.html${q}&mode=pack`, action: 'Pack' },
       { title: 'Load and dispatch', sub: `${plural(run.dispatch.length, 'order')} packed`, count: run.dispatch.length, href: `day-sheet.html${q}`, action: 'Day sheet' },
-      { title: 'Invoice in Xero', sub: `${run.invoiceable} of ${run.billable} ready · every piece must be weighed first`, count: run.invoiceable, href: `lists.html${q}`, action: 'Export to Xero', later: !run.invoiceable && run.billable > 0 }
+      { title: 'Invoice in Xero', sub: `${run.invoiceable} of ${run.billable} ready · every piece must be weighed first`, count: run.invoiceable, href: `lists.html${q}&xero=1`, action: 'Export to Xero', later: !run.invoiceable && run.billable > 0 }
     ].filter(Boolean);
     const now = steps.findIndex(s => s.count);
     if (now >= 0) steps[now].primary = true;
     const n = daysUntil(d);
     box.innerHTML = `
       <div class="run-h">
-        <div><div class="kicker">${n === 0 ? "Today's run" : 'Next run · ' + escapeHtml(whenLabel(d))}</div><h3 id="runTodayH" class="run-title">${runTitle(run)}</h3></div>
+        <div><div class="kicker${n < 0 ? ' late' : ''}">${n === 0 ? "Today's run" : n < 0 ? 'Late · still to send · ' + escapeHtml(whenLabel(d)) : 'Next run · ' + escapeHtml(whenLabel(d))}</div><h3 id="runTodayH" class="run-title">${runTitle(run)}</h3></div>
         <a class="run-link" href="orders.html${q}">${plural(run.orders.length, 'order')} · open pipeline</a>
       </div>
       ${stageBar(run, true)}
-      ${overdueDay ? `<a class="todo" href="orders.html?day=${overdueDay}"><span>Earlier days still open — oldest ${escapeHtml(whenLabel(overdueDay))}</span><span>Open →</span></a>` : ''}
-      <div class="steps">${steps.map((s, i) => stepRow(i + 1, s)).join('')}</div>`;
+      ${overdueDay && overdueDay !== d ? `<a class="todo" href="orders.html?day=${overdueDay}"><span>Earlier days still open — oldest ${escapeHtml(whenLabel(overdueDay))}</span><span>Open →</span></a>` : ''}
+      <div class="steps">${steps.map((s, i) => stepRow(i + 1, s)).join('')}</div>
+      ${invoiceTodo()}`;
+  }
+
+  // Dispatched orders this week and last not yet exported to Xero (on this
+  // computer — xeroExportedMap() in js/util.js), once a run has gone out.
+  function invoiceTodo() {
+    const exported = xeroExportedMap();
+    const from = isoDate(weekRange(-1).start), today = todayIso();
+    const todo = data.orders.filter(o => statusOf(o) === 'Dispatched' && !/\bTEST\b/.test(o.NOTES || '')
+      && o['DELIVERY DATE'] >= from && o['DELIVERY DATE'] <= today && !exported[o.ID]);
+    if (!todo.length) return '';
+    const day = todo.map(o => o['DELIVERY DATE']).sort().pop();
+    return `<a class="todo" href="lists.html?day=${day}&xero=1"><span>Invoice in Xero · ${plural(todo.length, 'dispatched order')} not exported yet</span><span>Export →</span></a>`;
   }
 
   function renderRunNext(run) {
@@ -381,12 +397,12 @@
     const q = run ? `?day=${run.date}` : '';
     const inCount = gi.late.length + gi.dueToday.length;
     document.getElementById('phoneTasks').innerHTML = `
-      ${run ? `<div class="task-run"><span>${escapeHtml(whenLabel(run.date))}</span><strong>${runTitle(run)} · ${plural(run.orders.length, 'order')}</strong></div>` : ''}
+      ${run ? `<div class="task-run"><span${daysUntil(run.date) < 0 ? ' class="neg"' : ''}>${daysUntil(run.date) < 0 ? 'Late · ' : ''}${escapeHtml(whenLabel(run.date))}</span><strong>${runTitle(run)} · ${plural(run.orders.length, 'order')}</strong></div>` : ''}
       ${tile(`cutting.html${q}`, 'Weigh cuts', run && run.toWeigh ? `${plural(run.toWeigh, 'piece')} · ${plural(run.weighOrders, 'order')}` : 'Nothing to weigh', run ? run.toWeigh : 0, '<path d="M5 20h14"/><path d="M12 4v4"/><path d="M6 8h12l-2 8H8z"/>', true)}
       ${tile('receiving.html', 'Goods in', inCount ? `${plural(inCount, 'delivery', 'deliveries')} due` : 'None due', inCount, '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>')}
       ${tile(`pick-pack.html${q ? q + '&' : '?'}mode=pick`, 'Pick', run && run.pick.length ? `${plural(run.pick.length, 'order')} ready` : 'Nothing to pick', run ? run.pick.length : 0, '<path d="M9 5h9M9 12h9M9 19h9"/><path d="M4.5 5l1 1 2-2M4.5 12l1 1 2-2M4.5 19l1 1 2-2"/>')}
-      ${tile(`pick-pack.html${q ? q + '&' : '?'}mode=pack`, 'Pack', run && run.pack.length ? `${plural(run.pack.length, 'order')} ready` : 'Nothing to pack', run ? run.pack.length : 0, '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/>')}
-      ${tile('checklists.html', 'Checklists', cl.todo.length ? `${cl.todo.map(k => checklistByKey(k).name).join(', ')} to do` : cl.sentBack.length ? `${plural(cl.sentBack.length, 'list')} sent back` : 'All done today', cl.todo.length + cl.sentBack.length, '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M8.5 9.5l1.5 1.5 3-3M8.5 15.5l1.5 1.5 3-3M15 10h1.5M15 16h1.5"/>')}
+      ${tile(`pick-pack.html${q ? q + '&' : '?'}mode=pack`, 'Pack & dispatch', [run && run.pack.length ? `${plural(run.pack.length, 'order')} to pack` : '', run && run.dispatch.length ? `${run.dispatch.length} to dispatch` : ''].filter(Boolean).join(' · ') || 'Nothing to pack', run ? run.pack.length + run.dispatch.length : 0, '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/>')}
+      ${tile('checklists.html', 'Checklists', clDue(cl).length ? `${clDue(cl).map(k => checklistByKey(k).name).join(', ')} to do` : cl.sentBack.length ? `${plural(cl.sentBack.length, 'list')} sent back` : 'All done today', clDue(cl).length + cl.sentBack.length, '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M8.5 9.5l1.5 1.5 3-3M8.5 15.5l1.5 1.5 3-3M15 10h1.5M15 16h1.5"/>')}
       ${tile('stock-take.html', 'Stock take', 'Count the shelves', 0, '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3.5h6a1 1 0 0 1 1 1V6H8V4.5a1 1 0 0 1 1-1z"/><path d="M8.5 12.5l2 2 4-4.5"/>')}
       <button type="button" class="task-office" id="officeViewBtn">Show the full office view</button>`;
   }

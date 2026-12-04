@@ -121,6 +121,7 @@ h2{font-size:32px;font-weight:700;letter-spacing:-.03em;line-height:1.06;margin-
 main h2{margin-bottom:22px}
 .sub{color:var(--steel);font-size:14.5px;line-height:1.5;margin-bottom:24px;max-width:66ch;text-wrap:pretty}
 .kicker{font-family:'Roboto Mono',monospace;font-size:10.5px;letter-spacing:.15em;text-transform:uppercase;color:var(--brand);display:block;margin-bottom:6px}
+.kicker.late{color:var(--crit)}
 .panel{background:var(--white);border:1px solid var(--line);border-radius:var(--radius-lg);margin-bottom:20px;overflow:hidden;box-shadow:var(--shadow)}
 .panel-h{padding:16px 20px;border-bottom:1px solid var(--hair);display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--white)}
 .panel-h h3{font-size:15px;font-weight:600;letter-spacing:-.01em;color:var(--ink);text-transform:none}
@@ -1074,7 +1075,7 @@ select.cp-lot{margin-top:6px;width:auto;max-width:100%;min-height:36px;font-size
 .gi-f .cp-input input{font-size:20px;padding-right:72px}
 .gi-f .cp-unit{top:calc(50% + 2px)}
 .gi-line .cp-warn{margin-bottom:12px}
-.gi-next{display:block;width:100%;min-height:52px;font-size:16px}
+.gi-next{display:flex;align-items:center;justify-content:center;text-align:center;width:100%;min-height:52px;font-size:16px}
 .gi-actions{display:flex;justify-content:space-between;gap:8px;margin-top:10px}
 .gi-actions .btn{min-height:42px}
 .gi-extra{margin-top:16px}
@@ -1106,6 +1107,9 @@ select.cp-lot{margin-top:6px;width:auto;max-width:100%;min-height:36px;font-size
 .gi-dqty input{min-height:40px;font-size:16px}
 .gi-din{width:100%;min-width:130px;min-height:40px}
 .gi-bbe-note{color:var(--warn);font-size:12px;margin-top:4px}
+/* The suggested best-before is a hint to check, not a problem. */
+.cp-warn.info{background:var(--brand-soft);color:var(--brand-deep)}
+.gi-bbe-note.info{color:var(--steel)}
 .gi-dact{white-space:nowrap;text-align:right}
 .gi-dact .btn+.btn{margin-left:6px}
 .gi-dfoot{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-top:14px;position:sticky;bottom:0;padding:10px 0;background:var(--paper)}
@@ -1236,6 +1240,10 @@ a.alert-chip:hover{filter:brightness(.97)}
   .alert-who{padding-top:0;width:auto}
   .alert-seg{max-width:100%;overflow-x:auto;scrollbar-width:none}
   body:not(.office-view) .today-grid{display:none}
+  /* The job buttons first; alerts underneath, so they don't push the jobs off screen. */
+  body:not(.office-view) main.today{display:flex;flex-direction:column}
+  body:not(.office-view) main.today>#dashCard{order:2}
+  body:not(.office-view) main.today>.alerts{order:3;margin:22px 0 0}
   body:not(.office-view) .tasks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   body.office-view .task-back{display:block;margin:0 0 14px;padding:10px 0;font-weight:600;color:var(--brand-deep)}
   .task-run{grid-column:span 2;display:flex;flex-direction:column;margin-bottom:2px}
@@ -1273,6 +1281,13 @@ a.alert-chip:hover{filter:brightness(.97)}
 .col-hint{font-size:12.5px;color:var(--steel);padding:6px 2px}
 .ocard{min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;text-align:left;padding:12px;border-radius:12px;background:var(--white);box-shadow:0 1px 2px rgb(28 33 48 / .06);transition:box-shadow .15s}
 .ocard{cursor:pointer}
+.ocard.just-placed{box-shadow:0 0 0 2px var(--ok),0 1px 2px rgb(28 33 48 / .06)}
+.cust-help{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+.cust-help:empty{display:none}
+.cust-help .day-chip{font-size:12px;padding:3px 9px}
+.cust-help-l{font-size:12px;color:var(--steel)}
+.sl-blocker{font-size:12px}
+.cp-sure{margin-left:6px}
 .ocard:hover{box-shadow:var(--shadow)}
 .ocard:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .ocard-act{margin-top:6px;align-self:stretch;text-align:center;padding:7px 10px;border-radius:9px;border:1px solid var(--line);background:var(--paper,#F4F3EF);color:var(--brand-deep);font:inherit;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer}
@@ -1282,6 +1297,7 @@ a.alert-chip:hover{filter:brightness(.97)}
 .ocard-c{font-weight:600;min-width:0}
 .ocard .code{font-size:11.5px;color:var(--steel);flex:none}
 .ocard-m{color:var(--steel);font-size:13px}
+.ocard .tag{white-space:normal;max-width:100%}
 .col-empty{margin:6px 4px;color:var(--steel);font-size:13px}
 
 /* Floor checklists (checklists.html): phone-first, big targets. */

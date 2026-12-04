@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -45,10 +45,10 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/dialog-guard.js?v=1"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/cuts.js?v=3"></script>
 <script>
   let token = null;
   let weekOffset = 0;
@@ -282,7 +282,7 @@
           product: parent || product,
           pieces: []
         });
-        const portion = source.whole ? 'Whole wheel' : (splitPortionName(product['Product name']).portion || product['Product name']);
+        const portion = source.catchWeight ? 'Whole piece' : source.whole ? 'Whole wheel' : (splitPortionName(product['Product name']).portion || product['Product name']);
         const suggestions = suggestLots(line, Math.max(0, count - lineCuts.length), nominal, lineCuts, source.code);
         for (let i = 0; i < count; i++) {
           const key = `${line.ID}#${i}`;
@@ -291,6 +291,7 @@
             key, index: i, count, line, order, product, portion, nominal, whole: source.whole, cut,
             zone: cust['Delivery zone'] || '',
             minDays: Math.max(SHORT_DATED_DAYS, parseInt(cust['Min shelf life on receipt (days)'], 10) || 0),
+            hardMin: minLifeDays(cust),
             suggestion: cut ? null : suggestions[i - lineCuts.length],
             life: product['Cut shelf life (days)']
           });
@@ -305,11 +306,12 @@
 
   // ---- rendering ----
 
-  function shelfTag(bbe, delivery, minDays) {
+  function shelfTag(bbe, delivery, minDays, hardMin = MIN_LIFE_DAYS) {
     if (!bbe || !delivery) return '';
     const days = daysBetween(delivery, bbe);
     if (days < 0) return `<span class="tag t-crit">Past best-before on delivery</span>`;
-    if (days < minDays) return `<span class="tag t-warn" title="Under the ${minDays}-day minimum on delivery">${days} days left</span>`;
+    if (days < hardMin) return `<span class="tag t-crit" title="Under the ${hardMin}-day minimum this customer accepts — check before cutting">Only ${days} day${days === 1 ? '' : 's'} left on delivery</span>`;
+    if (days < minDays) return `<span class="tag t-warn" title="Under the ${minDays}-day house rule on delivery">${days} days left</span>`;
     return `<span class="muted cp-days">${days} days left</span>`;
   }
 
@@ -356,7 +358,7 @@
           <div class="cp-meta">
             ${p.nominal ? `<span class="muted">about ${escapeHtml(fmtKg(p.nominal))}</span>` : ''}
             ${p.life ? `<span class="muted">· keeps ${escapeHtml(p.life)} day(s) cut</span>` : ''}
-            ${lot ? shelfTag(lot.bbe, p.order['DELIVERY DATE'], p.minDays) : ''}
+            ${lot ? shelfTag(lot.bbe, p.order['DELIVERY DATE'], p.minDays, p.hardMin) : ''}
           </div>
           ${lotSelect(p, lots)}
         </div>
@@ -396,6 +398,15 @@
       </section>`;
   }
 
+  // Orders whose every piece is now weighed and are at Cut: ready to pack.
+  function packNudge(pieces) {
+    const orders = [...new Map(pieces.map(p => [p.order.obj ? p.order.obj.ID : p.order.ID, p.order])).values()]
+      .filter(o => (o.obj || o).STATUS === 'Cut');
+    if (!orders.length) return '';
+    const days = [...new Set(orders.map(o => (o.obj || o)['DELIVERY DATE']))];
+    return `<a class="todo cut-nudge" href="pick-pack.html?mode=pack${days.length === 1 ? '&day=' + days[0] : ''}"><span><strong>${orders.length} order${orders.length === 1 ? '' : 's'}</strong> all weighed — ready to pack</span><span>Pack →</span></a>`;
+  }
+
   function render() {
     // Keep the cursor where it was: saving a piece re-renders the whole list.
     const focused = document.activeElement?.dataset?.weight;
@@ -415,6 +426,7 @@
         <span class="muted">· ${escapeHtml(fmtKg(done.reduce((s, p) => s + cutWeight(p.cut), 0)))} so far</span>
         <div class="cut-bar"><span style="width:${all.length ? (done.length / all.length) * 100 : 0}%"></span></div>
       </div>
+      ${packNudge(all)}
       ${groups.map(g => {
         const left = g.pieces.filter(p => !p.cut).length;
         const lots = lotsOf(g.code);
@@ -459,14 +471,16 @@
     return isNaN(n) ? 0 : Math.round(n * 1000) / 1000;
   }
 
-  function showPieceWarning(key, msg) {
+  function showPieceWarning(key, msg, confirmLabel = '') {
     const el = document.querySelector(`[data-warn="${CSS.escape(key)}"]`);
     if (!el) return;
-    el.textContent = msg;
+    el.innerHTML = escapeHtml(msg) + (confirmLabel ? ` <button type="button" class="btn sm cp-sure" data-sure="${escapeHtml(key)}">${escapeHtml(confirmLabel)}</button>` : '');
     el.hidden = !msg;
   }
 
-  async function savePiece(key) {
+  // `sure`: the weight was confirmed with the warning's own button — Enter or
+  // Save again never does it, so a double tap can't save a slip.
+  async function savePiece(key, sure = false) {
     if (!data.tabsReady) { showToast('Run Setup first to add the Cuts and Waste tabs.', 'error'); return; }
     const p = findPiece(key);
     if (!p || p.cut) return;
@@ -478,10 +492,10 @@
       return;
     }
     // A slip like 872 for 0.872 would quietly wreck stock, so an unlikely
-    // weight needs a second tap.
-    if (p.nominal && Math.abs(weight - p.nominal) / p.nominal > 0.25 && confirmed[key] !== weight) {
+    // weight needs its own confirm button.
+    if (p.nominal && Math.abs(weight - p.nominal) / p.nominal > 0.25 && !(sure && confirmed[key] === weight)) {
       confirmed[key] = weight;
-      showPieceWarning(key, `${fmtKg(weight)} is a long way from the usual ${fmtKg(p.nominal)}. Tap Save again if that's right.`);
+      showPieceWarning(key, `${fmtKg(weight)} is a long way from the usual ${fmtKg(p.nominal)}. Check the scale.`, `Yes, ${fmtKg(weight)} is right`);
       return;
     }
 
@@ -736,6 +750,8 @@
   out.addEventListener('click', e => {
     const save = e.target.closest('[data-save]');
     if (save) { savePiece(save.dataset.save); return; }
+    const sure = e.target.closest('[data-sure]');
+    if (sure) { savePiece(sure.dataset.sure, true); return; }
     const undo = e.target.closest('[data-undo]');
     if (undo) { undoPiece(undo.dataset.undo); return; }
     const undoW = e.target.closest('[data-undo-waste]');

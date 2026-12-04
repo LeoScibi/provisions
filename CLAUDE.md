@@ -80,14 +80,46 @@ models, sheet schemas, or conventions between the two.
   Pick lists only lines without a `weighSource` (cheese comes off the bench);
   "Mark picked" once all are ticked (`statusAfterPick()`). Pack lists every
   line with weights and a box stepper (BOXES); "Mark packed" needs every tick,
-  a box count and no `packBlocker()`. Today's phone tiles and the pipeline
-  link here; picking.html / lists.html stay the printed lists.
+  a box count and no `packBlocker()`. A packed order gets "Mark dispatched"
+  (and the list "Mark N packed orders dispatched"), with Undo. Today's phone
+  tiles and the pipeline link here; picking.html / lists.html stay the
+  printed lists.
+
+- **Never pick or pack ahead of a PO:** a line still reserved on a PO that
+  hasn't arrived (`awaitingPos()` / `packLines()`'s `awaiting` in
+  `js/lists-data.js`) blocks Mark picked, the Picking list's button,
+  `packBlocker()` ("Waiting on PO…") and the Xero export, and the card's next
+  action becomes "Wait or send short". **Send what we have**
+  (`handleSendWhatWeHave()` in `orders.html`, in the order's alloc bar) trims
+  each line to what's on shelf lots, drops lines with nothing, releases the
+  PO reservations and notes "Sent short: …" — with Undo.
+
+- **Minimum shelf life on delivery:** a lot is only allocated if it has at
+  least `minLifeDays(customer)` days left on the delivery date — Customers'
+  "Min shelf life on receipt (days)", else `MIN_LIFE_DAYS` (7) in
+  `js/util.js`; use `lifeCutoff(date, customer)` wherever lots are chosen
+  (autoAllocate, lot pickers, test-data). Slips and pick-pack flag lots under it.
+
+- **Catch weight:** Products' "Catch weight" = Yes on a Per kg product with a
+  Nominal weight (hams) makes each piece weighed on the cutting screen like a
+  whole wheel (`isCatchWeight()` / `weighSource()` in `js/cuts.js`), billed at
+  the actual kilos. On the cutting screen an unusual weight is only saved via
+  the warning's own "Yes, X kg is right" button — Enter never confirms it.
 
 - **Pipeline cards carry their next action** (`nextAction()` in
   `orders.html`): Allocate (done on the card, as "Allocate all"), or "Fix
   short lines" when nothing more can be taken; Pick / Weigh / Pack link to
   that order on `pick-pack.html` or the cutting screen; Dispatch is done on
-  the card with Undo.
+  the card with Undo. Cards flag a late order ("Late · was due …") and a late
+  PO it waits on, and the board opens on a late day from the last 7 days.
+  **Replace** offers similar products first (`similarity()`: same product,
+  then same category and maker/supplier) and caps the quantity at free stock.
+
+- **New Order helpers:** recent-customer chips and "Repeat last order"
+  (`repeatLastOrder()`, lots re-planned); the default week follows the
+  customer's usual day (`defaultDeliveryWeek()`: this week while that day is
+  2+ days off, or tomorrow before noon) until a week is clicked. After placing,
+  the board jumps to the order's day and highlights its card.
 
 - **Warehouse lists share `js/lists-data.js`:** `pick-pack.html`, `cutting-list.html`,
   `picking.html`, `lists.html` (Packing) and `day-sheet.html` all load through
@@ -108,7 +140,12 @@ models, sheet schemas, or conventions between the two.
   "Tidy up" alert linking `cleanup.html`, which closes them in bulk: Mark
   dispatched, Write off (an `ADJUSTMENT` Allocations row for what's left),
   Cancel (`cancelPurchaseOrder()`), Abandon (StockTakes STATUS `Abandoned`).
-  `shelfLots()` there is the free stock per lot both pages use.
+  `shelfLots()` there is the free stock per lot both pages use. Today puts a
+  late run (last 7 days, still to send) first, and its Invoice step lists
+  dispatched orders not yet exported: `markXeroExported()` /
+  `xeroExportedMap()` in `js/util.js` remember exports **in this computer's
+  localStorage**, and the export dialog unticks them (`lists.html?xero=1`
+  opens it).
 
 - **Installable:** `manifest.webmanifest` plus the `img/icon-*.png` icons, linked
   from every page's head (add those three lines to any new page). There's no
@@ -347,7 +384,10 @@ models, sheet schemas, or conventions between the two.
   matching a Staff row (`checklistManager()`). Approving saves the PDF first
   (`saveChecklistPdf()`: HTML uploaded as a Google Doc, exported as PDF, Doc
   deleted — drive.file only), into a "Provisions Checklists" folder in that
-  manager's own Drive, then writes `PDF URL`. Goods In is offered from
+  manager's own Drive, then writes `PDF URL`. The approve button only shows
+  when the phone's chosen name is that manager (or none is chosen). Delivery
+  partner suggests TransportCompanies; Goods In / Out prefill the haulier and
+  the lot/batch tick from the PO and delivery notes. Goods In is offered from
   receiving.html's done screen; Today shows checklists to approve, sent back,
   and daily lists not done (`checklistTodaySummary()`).
 - **StockTakes** / **StockTakeLines** — a physical count session

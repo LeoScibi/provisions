@@ -45,13 +45,25 @@ function weighSource(line, productByCode) {
   if (line.UNIT === 'pc' && p['Pricing basis'] === 'Per kg' && cutNum(p['Nominal weight (kg)'])) {
     return { code: line['PRODUCT CODE'], perUnit: cutNum(p['Nominal weight (kg)']), whole: true };
   }
+  // A catch-weight item (Products "Catch weight" = Yes: a ham that's 1.3–1.8kg)
+  // is ordered in kilos as whole pieces of its nominal weight, and each piece
+  // is weighed so it bills what it really weighs.
+  if (isCatchWeight(p) && line.UNIT === 'kg') {
+    return { code: line['PRODUCT CODE'], perUnit: cutNum(p['Nominal weight (kg)']), whole: true, catchWeight: true };
+  }
   return null;
 }
 
 // How many pieces a line comes to, and the nominal kilos of each. A cut line
-// held in kilos is one piece of that weight.
+// held in kilos is one piece of that weight; a catch-weight line is its kilos
+// in nominal pieces.
+function isCatchWeight(p) {
+  return !!p && p['Catch weight'] === 'Yes' && p['Pricing basis'] === 'Per kg' && cutNum(p['Nominal weight (kg)']) > 0 && !p['Cut from (code)'];
+}
+
 function linePieces(line, source) {
   const qty = cutNum(line['QTY ORDERED']);
+  if (source.catchWeight) return { count: Math.max(qty > 0 ? 1 : 0, Math.round(qty / source.perUnit)), nominal: source.perUnit };
   if (line.UNIT === 'kg') return { count: qty > 0 ? 1 : 0, nominal: qty };
   return { count: Math.ceil(qty), nominal: source.perUnit };
 }

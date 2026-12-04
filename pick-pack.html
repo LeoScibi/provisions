@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -29,11 +29,11 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/lists-data.js?v=9"></script>
+<script src="js/lists-data.js?v=10"></script>
 <script>
   // Pick & pack on a phone: one delivery day's orders, one order at a time,
   // each line ticked as it goes in the basket (Pick) or the box (Pack). A
@@ -147,7 +147,7 @@
   function modeSwitchHtml() {
     return `<div class="seg pp-mode" role="tablist" aria-label="Pick or pack">
       <button type="button" class="seg-btn${mode === 'pick' ? ' on' : ''}" data-mode="pick" role="tab" aria-selected="${mode === 'pick'}">Pick</button>
-      <button type="button" class="seg-btn${mode === 'pack' ? ' on' : ''}" data-mode="pack" role="tab" aria-selected="${mode === 'pack'}">Pack</button>
+      <button type="button" class="seg-btn${mode === 'pack' ? ' on' : ''}" data-mode="pack" role="tab" aria-selected="${mode === 'pack'}">Pack &amp; dispatch</button>
     </div>`;
   }
 
@@ -169,11 +169,12 @@
   function orderCardHtml(o) {
     const p = orderProgress(o);
     const lines = packLines(o);
-    const blocker = mode === 'pack' ? packBlocker(o) : '';
+    const waiting = awaitingPos(lines);
+    const blocker = mode === 'pack' ? packBlocker(o) : waiting.length ? `Waiting on ${waiting.join(', ')}` : '';
     let right;
     if (orderDone(o)) right = `<span class="tag t-ok">${mode === 'pick' ? 'Picked' : 'Packed'}</span>${mode === 'pack' && o.BOXES ? `<span class="muted">${escapeHtml(o.BOXES)} box${o.BOXES === '1' ? '' : 'es'}</span>` : ''}`;
     else if (mode === 'pick' && o.STATUS === 'New') right = '<span class="tag t-warn">Short of stock</span>';
-    else if (blocker) right = `<span class="tag">${escapeHtml(blocker)}</span>`;
+    else if (blocker) right = `<span class="tag${waiting.length ? ' t-warn' : ''}">${escapeHtml(blocker)}</span>`;
     else right = `<span class="pp-count${p.done ? ' started' : ''}">${p.done}/${p.total}</span>`;
     const held = lines.some(l => l.held);
     return `
@@ -203,6 +204,7 @@
           <strong>${done} of ${orders.length}</strong> order${orders.length === 1 ? '' : 's'} ${mode === 'pick' ? 'picked' : 'packed'} for ${escapeHtml(fmtDateShort(day))}
           <div class="cut-bar"><span style="width:${Math.round(done / orders.length * 100)}%"></span></div>
         </div>
+        ${mode === 'pack' && finished.length ? `<button type="button" class="btn gi-next" id="ppDispatchAll">Mark ${finished.length} packed order${finished.length === 1 ? '' : 's'} dispatched</button>` : ''}
         ${todo.map(orderCardHtml).join('')}
         ${finished.length ? `<h4 class="zone-h">Done</h4>${finished.map(orderCardHtml).join('')}` : ''}`
       : `<div class="empty" style="padding:24px;">Nothing to ${mode} for ${escapeHtml(fmtDateShort(day))}.</div>`}
@@ -223,7 +225,9 @@
     const storage = pl.product && pl.product.Storage;
     const warn = pl.held ? 'Lot on hold — swap it on the order before it goes'
       : pl.short ? 'Not all of this is allocated'
-      : (mode === 'pack' && weighSource(l, data.productByCode) && !pl.weighed) ? 'Not weighed yet' : '';
+      : pl.awaiting > 0.0001 ? `${qtyUnit(Math.round(pl.awaiting * 1000) / 1000, pl.unit)} not arrived yet (${pl.lots.filter(x => x.awaiting).map(x => x.awaiting).join(', ')}) — the order can't go until it does`
+      : (mode === 'pack' && weighSource(l, data.productByCode) && !pl.weighed) ? 'Not weighed yet'
+      : pl.shortLife ? shortLifeText(pl.shortLife) : '';
     return `
       <button type="button" class="pp-line${ticked ? ' done' : ''}${warn ? ' warn' : ''}" data-line="${escapeHtml(l.ID)}" aria-pressed="${!!ticked}">
         <span class="pp-box" aria-hidden="true">${ticked ? '✓' : ''}</span>
@@ -255,7 +259,9 @@
 
     let bar;
     if (mode === 'pick') {
+      const waiting = awaitingPos(Object.values(plById));
       const why = pickedPast(o) ? '' : o.STATUS === 'New' ? 'Still short of stock — allocate it on the order first'
+        : waiting.length ? `Waiting on ${waiting.join(', ')} — open the order to send what's here instead`
         : anyHeld ? 'A lot is on hold — swap it on the order first'
         : !allTicked ? `${p.total - p.done} still to tick` : '';
       bar = pickedPast(o)
@@ -274,8 +280,8 @@
           <button type="button" class="btn ghost" data-boxes="1" aria-label="One box more">+</button>
         </div>
         ${o.STATUS === 'Packed'
-          ? `<div class="pp-done"><span class="cp-tick">✓</span> Packed</div><a class="btn ghost gi-next" href="lists.html?day=${o['DELIVERY DATE']}">Print box labels</a><button type="button" class="btn ghost gi-next" data-back>Back to the list</button>`
-          : `<button type="button" class="btn gi-next" id="ppFinish"${why ? ' disabled' : ''}>Mark packed</button>${why ? `<div class="muted pp-why">${escapeHtml(why)}</div>` : ''}`}`;
+          ? `<div class="pp-done"><span class="cp-tick">✓</span> Packed</div><button type="button" class="btn gi-next" id="ppDispatch">Mark dispatched</button><a class="btn ghost gi-next" href="lists.html?day=${o['DELIVERY DATE']}">Print box labels</a><button type="button" class="btn ghost gi-next" data-back>Back to the list</button>`
+          : `<button type="button" class="btn gi-next" id="ppFinish"${why ? ' disabled' : ''}>Mark packed</button>${why ? `<div class="muted pp-why">${escapeHtml(why)}${blocker && blocker !== 'Cheese still to weigh' && blocker !== 'Not picked yet' ? ` · <a href="orders.html?open=${encodeURIComponent(o.ID)}">Fix on the order</a>` : ''}</div>` : ''}`}`;
     }
 
     out.innerHTML = `
@@ -338,6 +344,15 @@
     }
   }
 
+  // Dispatch from the phone, once loaded on the van, with Undo.
+  async function dispatch(orders) {
+    try {
+      await setStatusesWithUndo(sid(), orders, () => 'Dispatched', 'dispatched', () => { openId = ''; render(); });
+    } catch (err) {
+      showToast('Not saved: ' + err.message, 'error');
+    }
+  }
+
   // ---- wiring ----
 
   out.addEventListener('click', e => {
@@ -348,6 +363,7 @@
     if (d) { day = d.dataset.day; render(); return; }
     const open = t.closest('[data-open]');
     if (open) { openId = open.dataset.open; render(); window.scrollTo(0, 0); return; }
+    if (t.closest('#ppDispatchAll')) { dispatch(ordersFor(day).filter(o => o.STATUS === 'Packed')); return; }
     if (t.closest('[data-back]')) {
       const o = data.orders.find(x => x.ID === openId);
       if (o && boxTimer) saveBoxes(o).catch(() => {});
@@ -360,6 +376,7 @@
     const box = t.closest('[data-boxes]');
     if (box) { bumpBoxes(order, parseInt(box.dataset.boxes, 10)); return; }
     if (t.closest('#ppFinish')) finish(order);
+    if (t.closest('#ppDispatch')) dispatch([order]);
   });
   window.addEventListener('load', load);
   window.onRecordDialogClosed = load;

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -86,7 +86,7 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/pricing.js?v=8"></script>
 <script src="js/dialog-guard.js?v=1"></script>
@@ -228,7 +228,7 @@
   let openGroupSkus = null; // re-renders an open product's SKUs tab after a change
 
   function indexSkus(rows, get) {
-    const head = ['Product code','Product name','Category','Default supplier','Producer','Storage','Ordering unit','Units per case','Pricing basis','Nominal weight (kg)','Cost price £','Landed cost £','GP at list','Tolerance band (%)','Cut from (code)','Cut shelf life (days)','Part-cut shelf life (days)','Target pack weight (kg)','Xero item code','Xero account code','VAT rate','Active','Sellable','Notes','Photo URL','Reorder threshold','Tech sheet URL','Training notes','Group ID','Size','List price £'];
+    const head = ['Product code','Product name','Category','Default supplier','Producer','Storage','Ordering unit','Units per case','Pricing basis','Nominal weight (kg)','Cost price £','Landed cost £','GP at list','Tolerance band (%)','Cut from (code)','Cut shelf life (days)','Part-cut shelf life (days)','Target pack weight (kg)','Xero item code','Xero account code','VAT rate','Active','Sellable','Notes','Photo URL','Reorder threshold','Tech sheet URL','Training notes','Group ID','Size','List price £','Catch weight'];
     const all = rows.map(r => ({ rowNumber: r.rowNumber, ...Object.fromEntries(head.map(h => [h, (get(r.values, h) ?? '').toString()])) }))
       .filter(p => p['Product code']);
     const byGroup = {}, byCode = {};
@@ -645,7 +645,7 @@
       mount: '#productsMount',
       title: 'SKUs',
       tab: 'Products',
-      headers: ['Product code','Product name','Category','Default supplier','Producer','Storage','Ordering unit','Units per case','Pricing basis','Nominal weight (kg)','Cost price £','Landed cost £','GP at list','Tolerance band (%)','Cut from (code)','Cut shelf life (days)','Part-cut shelf life (days)','Target pack weight (kg)','Xero item code','Xero account code','VAT rate','Active','Sellable','Notes','Photo URL','Reorder threshold','Tech sheet URL','Training notes','Group ID','Size','List price £'],
+      headers: ['Product code','Product name','Category','Default supplier','Producer','Storage','Ordering unit','Units per case','Pricing basis','Nominal weight (kg)','Cost price £','Landed cost £','GP at list','Tolerance band (%)','Cut from (code)','Cut shelf life (days)','Part-cut shelf life (days)','Target pack weight (kg)','Xero item code','Xero account code','VAT rate','Active','Sellable','Notes','Photo URL','Reorder threshold','Tech sheet URL','Training notes','Group ID','Size','List price £','Catch weight'],
       autoId: null,
       fields: [
         { key: 'Product code', label: 'Product code', type: 'text', required: true, placeholder: 'e.g. CCS050' },
@@ -693,7 +693,8 @@
         },
         { key: 'Group ID', label: 'Product', type: 'text', placeholder: "e.g. PG012 — usually set from the product's SKUs tab" },
         { key: 'Size', label: 'Size', type: 'text', placeholder: 'As printed in the portfolio, e.g. 180g or 3kg 1/2' },
-        { key: 'List price £', label: 'List price (£)', type: 'number', format: 'currency', placeholder: 'Per kg or per unit, by the pricing basis' }
+        { key: 'List price £', label: 'List price (£)', type: 'number', format: 'currency', placeholder: 'Per kg or per unit, by the pricing basis' },
+        { key: 'Catch weight', label: 'Weigh each piece (catch weight)', type: 'checkbox', trueValue: 'Yes', falseValue: '' }
       ],
       // Feeds the product cards (their SKUs, stock and photos) — and so
       // re-runs after every SKU save.

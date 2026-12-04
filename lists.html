@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -54,13 +54,13 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/pricing.js?v=8"></script>
-<script src="js/xero-export.js?v=8"></script>
-<script src="js/lists-data.js?v=9"></script>
+<script src="js/xero-export.js?v=9"></script>
+<script src="js/lists-data.js?v=10"></script>
 <script>
   // Packing: one slip per order in the order they're packed (Out of London,
   // then each day's London run in truck order), box counts, delivery notes,
@@ -92,6 +92,8 @@
     try {
       data = await loadListsData(cfg.spreadsheetId, token);
       renderLists();
+      // ?xero=1 (from Today's invoice reminder) opens the export straight away.
+      if (new URLSearchParams(location.search).get('xero') === '1' && !document.getElementById('xeroDialog').open) { history.replaceState(null, '', location.pathname + location.search.replace(/[?&]xero=1/, '').replace(/^&/, '?')); openXeroExport(); }
     } catch (err) {
       setStatus('Error loading: ' + err.message, 'error');
     }
@@ -148,8 +150,9 @@
     const lotsHtml = l => l.lots.map(x => x.awaiting
       ? `<span class="tag t-warn" title="Reserved on a purchase order not received yet">Awaiting ${escapeHtml(x.awaiting)}${x.due ? ' · ' + escapeHtml(fmtDateShort(x.due)) : ''}</span>`
       : `<span class="code">${escapeHtml(x.lot)}</span>${x.bbe ? ` <span class="muted">BB ${escapeHtml(fmtBbe(x.bbe))}</span>` : ''}${x.hold ? ' ' + lotHoldTag(x.hold) : ''}`).join('<br>');
-    const fromHtml = l => l.isCut ? `<span class="tag t-chill">Cut piece · fridge</span>${l.lots.length ? '<br>' + lotsHtml(l) : ''}`
-      : l.lots.length ? lotsHtml(l) : '<span class="tag t-warn">Not allocated</span>';
+    const lifeTag = l => l.shortLife ? ` <span class="tag t-crit" title="${escapeHtml(shortLifeText(l.shortLife))}">${l.shortLife.days < 0 ? 'Past BB on delivery' : `${l.shortLife.days}d left on delivery`}</span>` : '';
+    const fromHtml = l => (l.isCut ? `<span class="tag t-chill">Cut piece · fridge</span>${l.lots.length ? '<br>' + lotsHtml(l) : ''}`
+      : l.lots.length ? lotsHtml(l) : '<span class="tag t-warn">Not allocated</span>') + lifeTag(l);
     return `
       <div class="panel slip" data-order-id="${escapeHtml(order.ID)}"${drop ? ' draggable="true"' : ''}>
         <div class="slip-h">
@@ -265,7 +268,8 @@
     if (st === 'Dispatched') return '<span class="tag t-ok">Dispatched</span>';
     if (st === 'Packed') return `<span class="tag t-ok">Packed</span> <button type="button" class="btn sm no-print" data-status="Dispatched">Mark dispatched</button>`;
     const blocker = packBlocker(order);
-    return `<span class="tag">${escapeHtml(st)}</span> <button type="button" class="btn ghost sm no-print" data-status="Packed"${blocker ? ` disabled title="${escapeHtml(blocker)}"` : ''}>Mark packed</button>`;
+    const fixable = blocker && blocker !== 'Cheese still to weigh' && blocker !== 'Not picked yet';
+    return `<span class="tag">${escapeHtml(st)}</span> <button type="button" class="btn ghost sm no-print" data-status="Packed"${blocker ? ` disabled title="${escapeHtml(blocker)}"` : ''}>Mark packed</button>${blocker ? ` <span class="muted no-print sl-blocker">${escapeHtml(blocker)}${fixable ? ` · <a href="orders.html?open=${encodeURIComponent(order.ID)}">fix on the order</a>` : ''}</span>` : ''}`;
   }
   async function markStatus(orders, status) {
     try {
@@ -411,14 +415,15 @@
       .map(o => xeroInvoiceFor(o, { lines: data.lines, productByCode: data.productByCode, customerByName: data.customerByName, cutsOfLine: data.cutsOfLine, allocations: data.allocs, deliveryByKey: data.deliveryByKey }))
       .sort((a, b) => b.ready - a.ready || a.order['DELIVERY DATE'].localeCompare(b.order['DELIVERY DATE']) || a.order.CUSTOMER.localeCompare(b.order.CUSTOMER));
     const ready = xeroInvoices.filter(i => i.ready);
+    const exported = xeroExportedMap();
     const money = n => `£${n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const row = (inv, i) => `
       <tr${inv.ready ? '' : ' class="none"'}>
-        <td style="width:28px;"><input type="checkbox" data-inv="${i}" style="width:auto;"${inv.ready ? ' checked' : ' disabled'}></td>
+        <td style="width:28px;"><input type="checkbox" data-inv="${i}" style="width:auto;"${inv.ready ? (exported[inv.order.ID] ? '' : ' checked') : ' disabled'}></td>
         <td><strong>${escapeHtml(inv.order.CUSTOMER)}</strong><br><span class="code">${escapeHtml(inv.order.ID)} · ${escapeHtml(fmtDateShort(inv.order['DELIVERY DATE']))}</span>
           ${inv.blockers.map(b => `<div style="color:var(--crit); font-size:12.5px;">${escapeHtml(b)}</div>`).join('')}
           ${inv.ready ? inv.warnings.map(w => `<div class="muted" style="font-size:12.5px;">${escapeHtml(w)}</div>`).join('') : ''}</td>
-        <td>${inv.ready ? '<span class="tag t-ok">Ready</span>' : '<span class="tag t-crit">Not ready</span>'}</td>
+        <td>${exported[inv.order.ID] ? `<span class="tag" title="Downloaded on this computer">Exported ${escapeHtml(fmtDateShort(exported[inv.order.ID]))}</span>` : inv.ready ? '<span class="tag t-ok">Ready</span>' : '<span class="tag t-crit">Not ready</span>'}</td>
         <td class="num">${inv.ready ? money(inv.total) : ''}${inv.ready && inv.discount?.pct ? `<br><span class="code" title="${inv.discount.source === 'order' ? 'Order discount (DiscountRules)' : 'Customer discount'}">${inv.discount.pct}% ${inv.discount.source === 'order' ? 'order' : 'cust.'} disc.</span>` : ''}</td>
       </tr>`;
     document.getElementById('xeroForm').innerHTML = `
@@ -457,6 +462,7 @@
       const chosen = checked();
       if (!chosen.length) return;
       downloadXeroCsv(chosen, `xero-invoices-${startIso}.csv`);
+      markXeroExported(chosen.map(i => i.order.ID));
       showToast(`${chosen.length} invoice(s) exported for Xero.`);
       dlg.close();
     });

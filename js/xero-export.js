@@ -149,8 +149,17 @@ function xeroInvoiceFor(order, ctx) {
         else parts.push({ qty: take, lot: a['BATCH/LOT NUMBER'], wheel: a['PRODUCT CODE'] });
         left = xeroRound(left - take, 3);
       });
-      // Whatever no lot covers (still on a purchase order, or short).
-      if (left > 0.0001) parts.push({ qty: left, lot: '' });
+      // Whatever no lot covers. Still on a purchase order that hasn't come:
+      // not invoiceable until it arrives or the order is cut down to what's
+      // here ("Send what we have" on the order). Short: billed, with a warning.
+      if (left > 0.0001) {
+        if ((ctx.allocations || []).some(a => a['ORDER LINE ID'] === l.ID && a['PO LINE ID'])) {
+          blockers.push(`${name}: part still waiting on a purchase order — wait for it, or send what's here from the order`);
+          return;
+        }
+        warnings.push(`${name}: ${xeroRound(left, 3)} not allocated from any lot`);
+        parts.push({ qty: left, lot: '' });
+      }
       parts.forEach(x => { x.note = note(x.qty); });
     }
 

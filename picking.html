@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -47,11 +47,11 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/product-ui.js?v=5"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
-<script src="js/lists-data.js?v=9"></script>
+<script src="js/lists-data.js?v=10"></script>
 <script>
   // Picking list: product by product rather than order by order, so each
   // product (and each lot of it) is fetched from the shelf once for every
@@ -172,7 +172,7 @@
     const toMark = pickable(inWeek);
     const pickedBtn = document.getElementById('pickedBtn');
     pickedBtn.style.display = toMark.length ? '' : 'none';
-    pickedBtn.textContent = `Mark ${toMark.length} order(s) picked`;
+    pickedBtn.textContent = `Mark ${toMark.length} order${toMark.length === 1 ? '' : 's'} picked`;
     const products = groups.reduce((n, g) => n + g.products.length, 0);
     setStatus(`${products} product(s) to pick for ${inWeek.length} order(s).`, 'ok');
   }
@@ -181,7 +181,8 @@
   // takes them to Picked — or straight to Cut when their cheese has all been
   // weighed already (statusAfterPick in js/lists-data.js).
   function pickable(orders) {
-    return orders.filter(o => o.STATUS === 'Allocated' && orderNeedsPick(data.lines.filter(l => l['ORDER ID'] === o.ID), data.productByCode));
+    // Not while part of it is still on a PO that hasn't arrived.
+    return orders.filter(o => o.STATUS === 'Allocated' && orderNeedsPick(data.lines.filter(l => l['ORDER ID'] === o.ID), data.productByCode) && !awaitingPos(packLines(o)).length);
   }
 
   document.getElementById('pickedBtn').addEventListener('click', async () => {

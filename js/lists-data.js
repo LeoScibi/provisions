@@ -90,11 +90,21 @@ function colOf(headerRow, name) {
   return i >= 0 ? colLetter(i + 1) : null;
 }
 
+// The POs an order's lines are still waiting on (stock reserved, not arrived).
+function awaitingPos(pls) {
+  return [...new Set(pls.flatMap(l => l.lots.filter(x => x.awaiting).map(x => x.awaiting)))];
+}
+
 // Why an order can't be marked packed yet, or '' when it can: it's still short
 // of stock, has cheese to weigh, or has whole items not picked yet.
 function packBlocker(order) {
   const lines = data.lines.filter(l => l['ORDER ID'] === order.ID);
-  if (order.STATUS === 'New' || packLines(order).some(l => l.short)) return 'Still short of stock';
+  const pls = packLines(order);
+  if (order.STATUS === 'New' || pls.some(l => l.short)) return 'Still short of stock';
+  // Stock reserved on a PO that hasn't arrived isn't on the shelf: packing now
+  // would send the order (and invoice it) short.
+  const waiting = awaitingPos(pls);
+  if (waiting.length) return `Waiting on ${waiting.join(', ')}`;
   if (!orderAllWeighed(lines, data.productByCode, l => (data.cutsOfLine[l.ID] || []).length)) return 'Cheese still to weigh';
   if (order.STATUS === 'Allocated' && orderNeedsPick(lines, data.productByCode)) return 'Not picked yet';
   return '';
@@ -327,6 +337,12 @@ function packLines(order) {
       return out;
     }, []);
     const allocated = lots.reduce((s, x) => s + x.qty, 0);
+    // Fewest days left on delivery among its lots, when under the customer's
+    // minimum (lifeCutoff() in js/util.js) — a warning, not a block.
+    const delivery = order['DELIVERY DATE'];
+    const minDays = minLifeDays(data.customerByName[order.CUSTOMER]);
+    const leftDays = lots.filter(x => x.bbe && delivery).map(x => isoDaysBetween(delivery, x.bbe));
+    const fewest = leftDays.length ? Math.min(...leftDays) : null;
     return {
       id: l.ID,
       product: prod,
@@ -336,11 +352,19 @@ function packLines(order) {
       isCut, lots,
       weighed: sumCutWeight(data.cutsOfLine[l.ID]),
       short: !isCut && allocated + 0.0001 < ordered,
+      // Of what's allocated, how much is reserved on POs not received yet.
+      awaiting: lots.reduce((s, x) => s + (x.awaiting ? x.qty : 0), 0),
       held: lots.some(x => x.hold),
+      shortLife: fewest !== null && fewest < minDays ? { days: fewest, min: minDays } : null,
       // Set when the line was swapped for another product (orders.html → Replace).
       replaces: l.REPLACES ? (data.productByCode[l.REPLACES]?.['Product name'] || l.REPLACES) : ''
     };
   });
+}
+
+// "Only 2 days left on delivery (needs 7)" for a line's shortLife.
+function shortLifeText(sl) {
+  return sl.days < 0 ? 'Past its best-before on delivery' : `Only ${sl.days} day${sl.days === 1 ? '' : 's'} left on delivery (customer needs ${sl.min}) — check before it goes`;
 }
 
 // Lines across these orders that still need stock allocated.

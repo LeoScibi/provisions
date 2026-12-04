@@ -61,3 +61,41 @@ function searchNorm(s) {
 function searchMatch(text, normTerm) {
   return searchNorm(text).includes(normTerm);
 }
+
+// ---- shelf life on delivery ----
+// Automatic allocation (autoAllocate in orders.html) never takes a lot with
+// fewer than this many days left on the delivery date; a customer's own "Min
+// shelf life on receipt (days)" replaces it. A lot under it can still be
+// chosen by hand, and the warehouse screens flag it.
+const MIN_LIFE_DAYS = 7;
+function minLifeDays(customer) {
+  const n = parseInt(customer && customer['Min shelf life on receipt (days)'], 10);
+  return isNaN(n) ? MIN_LIFE_DAYS : n;
+}
+// The earliest best-before a lot needs for this delivery: delivery date plus
+// the minimum. '' when there's no date (anything goes).
+function lifeCutoff(deliveryDate, customer) {
+  if (!deliveryDate) return '';
+  const d = new Date(deliveryDate + 'T00:00:00');
+  d.setDate(d.getDate() + minLifeDays(customer));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+// Days from one ISO date to another (bbe − delivery = days left on delivery).
+function isoDaysBetween(from, to) {
+  return Math.round((new Date(to + 'T00:00:00') - new Date(from + 'T00:00:00')) / 864e5);
+}
+
+// ---- Xero exports, remembered on this computer ----
+// Nothing is written back to the sheet when invoices are exported, so the
+// order IDs downloaded are kept in localStorage: the export dialog says which
+// were done, and Today nags about dispatched orders not exported yet.
+const XERO_EXPORTED_KEY = 'provisions_xeroExported';
+function xeroExportedMap() {
+  try { return JSON.parse(localStorage.getItem(XERO_EXPORTED_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function markXeroExported(ids) {
+  const map = xeroExportedMap();
+  const stamp = new Date().toISOString().slice(0, 10);
+  ids.forEach(id => { map[id] = stamp; });
+  try { localStorage.setItem(XERO_EXPORTED_KEY, JSON.stringify(map)); } catch (e) {}
+}

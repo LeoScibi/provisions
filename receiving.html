@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -30,10 +30,10 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/supplier-products.js?v=1"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/cuts.js?v=3"></script>
 <script src="js/receive.js?v=3"></script>
 <script>
   // Checking a delivery in, on a phone, in the fridge: one card per line, each
@@ -295,7 +295,7 @@
         <label class="gi-f">Best before
           <input type="date" data-f="bbe" data-li="${li}" data-lj="${lj}" value="${escapeHtml(lot.bbe)}">
         </label>
-        <div class="cp-warn" data-bbe-note="${li}:${lj}"${note ? '' : ' hidden'}>${escapeHtml(note)}</div>
+        <div class="cp-warn${lot.bbeGuess ? ' info' : ''}" data-bbe-note="${li}:${lj}"${note ? '' : ' hidden'}>${escapeHtml(note)}</div>
       </div>`;
   }
 
@@ -404,7 +404,7 @@
           <td class="num">${lj === 0 ? ordered : ''}</td>
           <td><span class="cp-input gi-dqty"><input type="text" inputmode="decimal" autocomplete="off" aria-label="Quantity received" data-f="qty" data-li="${li}" data-lj="${lj}" value="${escapeHtml(lot.qty)}"><span class="cp-unit">${escapeHtml(unitLabel(line.unit))}</span></span></td>
           <td><input type="text" class="gi-din" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Lot number" data-f="lot" data-li="${li}" data-lj="${lj}" value="${escapeHtml(lot.lot)}" placeholder="From the label"></td>
-          <td><input type="date" class="gi-din" aria-label="Best before" data-f="bbe" data-li="${li}" data-lj="${lj}" value="${escapeHtml(lot.bbe)}"><div class="gi-bbe-note" data-bbe-note="${li}:${lj}"${note ? '' : ' hidden'}>${escapeHtml(note)}</div></td>
+          <td><input type="date" class="gi-din" aria-label="Best before" data-f="bbe" data-li="${li}" data-lj="${lj}" value="${escapeHtml(lot.bbe)}"><div class="gi-bbe-note${lot.bbeGuess ? ' info' : ''}" data-bbe-note="${li}:${lj}"${note ? '' : ' hidden'}>${escapeHtml(note)}</div></td>
           <td class="gi-dact">${lj === 0 ? lineActions : `<button type="button" class="btn ghost sm" data-remove-lot="${li}:${lj}">Remove</button>`}</td>
         </tr>`;
     }).join('');
@@ -690,6 +690,7 @@
       const msg = bbeNote(e.target.value);
       note.textContent = msg;
       note.hidden = !msg;
+      note.classList.remove('info');
     }
     saveDraft();
   };

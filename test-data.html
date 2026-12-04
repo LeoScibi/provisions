@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -58,8 +58,8 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/util.js?v=4"></script>
+<script src="js/cuts.js?v=3"></script>
 <script>
   // Test data generator. Deterministic (seeded), so a preview and the write
   // that follows are the same data. Everything it writes is tagged TEST in
@@ -654,7 +654,8 @@
         rows.OrderLines.push([lineId, orderId, l.code, l.qty, l.unit, 'New', TAG]);
         const src = stockSource(l.code, l.unit);
         if (!src.perUnit) return;
-        const shelf = (lots[src.code] || []).filter(b => !b.bbe || b.bbe >= o.deliveryDate);
+        const cutoff = lifeCutoff(o.deliveryDate, custByName[o.customer]);
+        const shelf = (lots[src.code] || []).filter(b => !b.bbe || b.bbe >= cutoff);
         const arriving = (incoming[src.code] || []).filter(x => x.due < o.deliveryDate);
         let left = r3(l.qty * src.perUnit);
         const take = (from, qty, extra) => { allocs.push({ lineId, code: src.code, qty, ...extra }); from.remaining = r3(from.remaining - qty); left = r3(left - qty); };

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -63,11 +63,11 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/stock-calc.js?v=5"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/pricing.js?v=8"></script>
-<script src="js/cuts.js?v=2"></script>
+<script src="js/cuts.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/dialog-guard.js?v=1"></script>
 <script src="js/searchable-select.js?v=2"></script>
@@ -361,6 +361,8 @@
         ? { label: 'Allocate', act: 'allocate' }
         : { label: 'Fix short lines', act: 'open' }; // nothing more to take: replace in the order
     }
+    // Part of it is on a PO that hasn't come: wait, or send what's here.
+    if (f.awaiting.length && st !== 'Packed') return { label: 'Wait or send short', act: 'open' };
     if (st === 'Allocated') {
       if (orderNeedsPick(lines, productByCodeMap())) return { label: 'Pick', href: pp('pick') };
       if (f.toWeigh) return { label: 'Weigh', href: `cutting.html${q}` };
@@ -379,7 +381,7 @@
     if (!order) return;
     const lines = orderLinesData.filter(l => l.obj['ORDER ID'] === id);
     const { rows } = autoAllocate(lines.map(({ obj: l }) => ({ lineId: l.ID, code: l['PRODUCT CODE'], unit: l.UNIT, qty: outstandingFor(l), inStockUnits: true }))
-      .filter(l => l.qty > 0.0001), order.obj['DELIVERY DATE']);
+      .filter(l => l.qty > 0.0001), order.obj['DELIVERY DATE'], {}, custOf(order.obj.CUSTOMER));
     if (!rows.length) { showToast(`${id}: nothing more in stock or arriving in time. Open it to replace the short lines.`, 'error'); return; }
     const cfg = await ensureAuth(setStatus);
     if (!cfg) return;
@@ -407,7 +409,10 @@
   function renderBoard() {
     const { days, byDay } = boardDays();
     const today = isoToday();
-    if (!boardDay || !days.includes(boardDay)) boardDay = days.find(d => d >= today) || days[days.length - 1] || '';
+    // Open on a day from the last week still not all sent (it's late), else today on.
+    const weekAgo = (() => { const d = new Date(); d.setDate(d.getDate() - 7); return isoLocal(d); })();
+    const lateDay = days.find(d => d < today && d >= weekAgo && byDay[d].some(o => statusOf(o) !== 'Dispatched'));
+    if (!boardDay || !days.includes(boardDay)) boardDay = lateDay || days.find(d => d >= today) || days[days.length - 1] || '';
     document.getElementById('dayTabs').innerHTML = days.length ? days.map(d => {
       const open = byDay[d].filter(o => statusOf(o) !== 'Dispatched').length;
       return `<button type="button" class="cat-tab${d === boardDay ? ' active' : ''}${d < today && open ? ' overdue' : ''}" data-day="${d}" role="tab" aria-selected="${d === boardDay}">
@@ -435,7 +440,8 @@
               <span class="ocard-m">${escapeHtml(meta)}</span>
               ${f.held && statusOf(o) !== 'Dispatched' ? `<span class="tag t-crit">Lot on hold</span>` : ''}
               ${f.short ? `<span class="tag t-warn">${plural(f.short, 'line')} short</span>` : ''}
-              ${f.awaiting.map(id => `<span class="tag t-yell">Awaiting ${escapeHtml(id)}</span>`).join('')}
+              ${o['DELIVERY DATE'] < today && statusOf(o) !== 'Dispatched' ? `<span class="tag t-crit">Late · was due ${escapeHtml(dayShort(o['DELIVERY DATE']))}</span>` : ''}
+              ${f.awaiting.map(id => { const po = purchaseOrders.find(p => p.ID === id); const due = po && (po['EXPECTED END DATE'] || po['EXPECTED START DATE']); return `<span class="tag ${due && due < today ? 't-crit' : 't-yell'}">Awaiting ${escapeHtml(id)}${due && due < today ? ' · PO late' : ''}</span>`; }).join('')}
               ${next ? (next.href
                 ? `<a class="ocard-act" href="${next.href}">${escapeHtml(next.label)} →</a>`
                 : `<button type="button" class="ocard-act" data-act="${next.act}" data-id="${escapeHtml(o.ID)}">${escapeHtml(next.label)}</button>`) : ''}
@@ -569,6 +575,7 @@
               <div class="field">
                 <label>Customer *</label>
                 <select id="ord_customer"><option value="">Select a customer…</option>${customers.map(c => c['Customer name (as in Xero)']).map(n => `<option value="${escapeHtml(n)}"${o && n === o.CUSTOMER ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select>
+                <div id="ord_custHelp" class="cust-help"></div>
               </div>
               <div class="field">
                 <label>Order date</label>
@@ -620,16 +627,22 @@
 
     // Delivery: pick a week; the customer's usual day in it is the date,
     // unless a specific day is chosen (which also goes into the notes).
-    deliveryPick = o?.['DELIVERY DATE'] ? pickForDate(o['DELIVERY DATE']) : { week: defaultDeliveryWeek(), day: null };
+    // A new order's week follows the customer picked until a week is chosen.
+    deliveryPick = o?.['DELIVERY DATE'] ? pickForDate(o['DELIVERY DATE']) : { week: defaultDeliveryWeek(), day: null, auto: true };
     renderDeliveryPicker();
+    renderCustomerHelp();
 
     const snapshot = () => JSON.stringify([customerSel.value, form.querySelector('#ord_orderDate').value, form.querySelector('#ord_placedBy').value,
       form.querySelector('#ord_notes').value, form.querySelector('#ord_customerRef').value, form.querySelector('#ord_deliveryDate').value, draftLines.map(l => [l.code, draftSig(l)])]);
     const initial = snapshot();
     dirtyCheck = o ? () => snapshot() !== initial
       : () => !!customerSel.value || draftLines.length > 0 || !!form.querySelector('#ord_notes').value.trim() || !!form.querySelector('#ord_customerRef').value.trim();
-    customerSel.addEventListener('change', renderDeliveryPicker);
-    customerSel.addEventListener('change', renderOrderTotal);
+    customerSel.addEventListener('change', () => {
+      if (deliveryPick.auto) deliveryPick = { week: defaultDeliveryWeek(), day: null, auto: true };
+      renderDeliveryPicker();
+      renderOrderTotal();
+      renderCustomerHelp();
+    });
 
     searchInput.addEventListener('input', () => renderProductPicker());
     form.querySelector('#ord_offerChip').addEventListener('click', e => {
@@ -649,9 +662,12 @@
         return;
       }
       const wk = e.target.closest('[data-week]');
-      if (wk) { deliveryPick = { week: parseInt(wk.dataset.week, 10), day: null }; renderDeliveryPicker(); return; }
+      if (wk) { deliveryPick = { week: parseInt(wk.dataset.week, 10), day: null, auto: false }; renderDeliveryPicker(); return; }
       const dy = e.target.closest('[data-day]');
-      if (dy && !dy.disabled) { const d = parseInt(dy.dataset.day, 10); deliveryPick.day = d === usualDeliveryDay() ? null : d; renderDeliveryPicker(); return; }
+      if (dy && !dy.disabled) { const d = parseInt(dy.dataset.day, 10); deliveryPick.day = d === usualDeliveryDay() ? null : d; deliveryPick.auto = false; renderDeliveryPicker(); return; }
+      const recent = e.target.closest('[data-recent-cust]');
+      if (recent) { customerSel.value = recent.dataset.recentCust; customerSel.dispatchEvent(new Event('change', { bubbles: true })); return; }
+      if (e.target.closest('[data-repeat-last]')) { repeatLastOrder(); return; }
       const rmDraft = e.target.closest('[data-remove-draft]');
       if (rmDraft) { draftLines = draftLines.filter(l => l.code !== rmDraft.dataset.removeDraft); renderOrderSummary(); return; }
       // The card itself adds one; its Lots button opens the lot pop-up.
@@ -718,10 +734,56 @@
 
   const mondayFrom = offset => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + (d.getDay() === 0 ? -6 : 1 - d.getDay()) + 7 * offset); return d; };
   const isoLocal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // This week while the customer's usual day is still two days off (or
+  // tomorrow, before noon); otherwise next week.
   function defaultDeliveryWeek() {
-    const now = new Date(), day = now.getDay();
-    const pastCutoff = day === 0 || day >= 3 || (day === 2 && now.getHours() >= 12);
-    return pastCutoff ? 1 : 0;
+    const now = new Date(), today = (now.getDay() + 6) % 7; // Monday 0
+    const ahead = usualDeliveryDay() - today;
+    return ahead >= 2 || (ahead === 1 && now.getHours() < 12) ? 0 : 1;
+  }
+
+  // Under the customer box: recent customers to pick with one tap, and once
+  // one is picked (on a new, empty order), their last order to repeat.
+  function lastOrderOf(name) {
+    return ordersData.map(r => r.obj).filter(o => o.CUSTOMER === name)
+      .sort((a, b) => (b.DATE || '').localeCompare(a.DATE || '') || (b.ID || '').localeCompare(a.ID || '', undefined, { numeric: true }))[0] || null;
+  }
+  function renderCustomerHelp() {
+    const box = form.querySelector('#ord_custHelp');
+    if (!box) return;
+    if (editing) { box.innerHTML = ''; return; }
+    const name = form.querySelector('#ord_customer').value;
+    if (!name) {
+      const seen = new Set();
+      const recent = ordersData.map(r => r.obj).filter(o => o.CUSTOMER)
+        .sort((a, b) => (b.DATE || '').localeCompare(a.DATE || '') || (b.ID || '').localeCompare(a.ID || '', undefined, { numeric: true }))
+        .filter(o => !seen.has(o.CUSTOMER) && seen.add(o.CUSTOMER)).slice(0, 6);
+      box.innerHTML = recent.length ? `<span class="cust-help-l">Recent</span>${recent.map(o => `<button type="button" class="day-chip" data-recent-cust="${escapeHtml(o.CUSTOMER)}">${escapeHtml(o.CUSTOMER)}</button>`).join('')}` : '';
+      return;
+    }
+    const last = lastOrderOf(name);
+    const n = last ? orderLinesData.filter(l => l.obj['ORDER ID'] === last.ID).length : 0;
+    box.innerHTML = last && n && !draftLines.length
+      ? `<button type="button" class="btn ghost sm" data-repeat-last>Repeat last order</button> <span class="cust-help-l">${escapeHtml(last.ID)} · ${plural(n, 'line')} · ${escapeHtml(fmtDateShort(last['DELIVERY DATE'] || last.DATE))}</span>`
+      : '';
+  }
+  // Fills the order with the customer's last order: same products and
+  // quantities (inactive products left out), lots picked afresh for this date.
+  function repeatLastOrder() {
+    const last = lastOrderOf(form.querySelector('#ord_customer').value);
+    const row = last && ordersData.find(r => r.obj.ID === last.ID);
+    if (!row) return;
+    const date = form.querySelector('#ord_deliveryDate').value;
+    const lines = draftFromOrder(row).filter(l => {
+      const p = l.family ? (familyByCode(l.code)?.root || familyByCode(l.code)?.small.p) : productOf(l.code);
+      return p && (p.Active || 'Yes') !== 'No';
+    });
+    lines.forEach(l => { delete l.lineIds; delete l.sig; delete l.replaces; l.custom = false; l.picks = planPicks(l, date); });
+    draftLines = lines;
+    renderOrderSummary();
+    renderProductPicker();
+    renderCustomerHelp();
+    setDlgStatus(`Copied ${plural(lines.length, 'line')} from ${last.ID} — change anything before placing.`, 'ok');
   }
   function usualDeliveryDay() {
     const c = customers.find(x => x['Customer name (as in Xero)'] === form.querySelector('#ord_customer')?.value);
@@ -929,6 +991,7 @@
     const n = draftLines.length;
     renderDraftList();
     renderOrderTotal();
+    if (draftLines.length <= 1) renderCustomerHelp(); // the Repeat button goes once lines are added
     form.querySelectorAll('.pick-card').forEach(card => {
       const line = draftLines.find(l => l.code === card.dataset.pickCode);
       card.classList.toggle('in', !!line);
@@ -1103,7 +1166,8 @@
     const chips = picks.map(x => {
       if (x.poLineId) {
         const i = poLineInfo(x.poLineId);
-        return `<span class="src-item"><span class="src src-po">Arriving</span>${escapeHtml(i.poId)}${i.due ? ' · due ' + escapeHtml(shortDay(i.due)) : ''}${amt(x.qty)}</span>`;
+        const late = i.due && i.due < todayIso();
+        return `<span class="src-item"><span class="src src-po">Arriving</span>${escapeHtml(i.poId)}${i.due ? (late ? ` · <span class="neg">late, was due ${escapeHtml(shortDay(i.due))}</span>` : ' · due ' + escapeHtml(shortDay(i.due))) : ''}${amt(x.qty)}</span>`;
       }
       // Days of life left on the delivery day, as in the lot pop-up.
       const date = onDate ?? form.querySelector('#ord_deliveryDate')?.value;
@@ -1171,7 +1235,7 @@
   // The chosen `picks` first, then FEFO for anything they leave uncovered.
   function planPicks(line, deliveryDate, picks = []) {
     const lines = expandDraftLines([{ ...line, picks }]).map(l => ({ ...l, lineId: 'draft' }));
-    return autoAllocate(lines, deliveryDate, draftTaken(line.code)).rows
+    return autoAllocate(lines, deliveryDate, draftTaken(line.code), draftCustomer()).rows
       .map(r => ({ code: r.code, batch: r.batch, poLineId: r.poLineId, qty: r.qty }));
   }
 
@@ -1188,14 +1252,14 @@
   }
 
   const daysUntil = d => d ? Math.round((new Date(d + 'T00:00:00') - new Date(todayIso() + 'T00:00:00')) / 864e5) : null;
-  function daysLeftHtml(bbe, deliveryDate) {
+  function daysLeftHtml(bbe, deliveryDate, minDays = MIN_LIFE_DAYS) {
     const d = daysUntil(bbe);
     if (d === null) return '<span class="muted">—</span>';
     const label = d < 0 ? 'past' : `${d} day${d === 1 ? '' : 's'}`;
     const main = d < 14 ? `<span class="tag ${d < 7 ? 't-crit' : 't-warn'}">${label}</span>` : label;
     if (!deliveryDate) return main;
     const atDelivery = d - daysUntil(deliveryDate);
-    return `${main}<div class="${atDelivery < 0 ? 'neg' : 'lot-sub'}">${atDelivery < 0 ? 'past by delivery' : `${atDelivery}d at delivery`}</div>`;
+    return `${main}<div class="${atDelivery < minDays ? 'neg' : 'lot-sub'}">${atDelivery < 0 ? 'past by delivery' : `${atDelivery}d at delivery${atDelivery < minDays ? ` · under the ${minDays}-day minimum` : ''}`}</div>`;
   }
   const arrivesLabel = due => { const d = daysUntil(due); return d === null ? '—' : d < 0 ? `${-d}d overdue` : d === 0 ? 'today' : `in ${d} day${d === 1 ? '' : 's'}`; };
 
@@ -1207,7 +1271,7 @@
   // fixed-weight product: both tables then count and take whole pieces, and
   // the inputs are in pieces. `values` prefill the inputs, in stock units,
   // keyed by batch or `po|<PO line ID>`.
-  function lotTablesHtml({ code, lots, arrivals, unit, piece = 0, date, values = {} }) {
+  function lotTablesHtml({ code, lots, arrivals, unit, piece = 0, date, values = {}, minDays = MIN_LIFE_DAYS }) {
     const pcs = q => Math.floor(roundQty(q / piece) + 1e-6);
     const maxOf = q => piece ? pcs(q) : q;
     const shown = q => q ? (piece ? roundQty(q / piece) : q) : '';
@@ -1221,7 +1285,7 @@
           <tbody>${lots.map(b => `<tr>
             <td class="code">${escapeHtml(b.batch)} ${lotOffTag(lotDiscount(code, b.batch, date))}</td>
             <td>${escapeHtml(fmtDateShort(b.bbe)) || '—'}</td>
-            <td>${daysLeftHtml(b.bbe, date)}</td>
+            <td>${daysLeftHtml(b.bbe, date, minDays)}</td>
             <td class="num">${escapeHtml(fmtAmount(b.remaining, b.unit || unit, piece))}</td>
             <td class="num">${piece && !pcs(b.remaining) ? '<span class="muted" title="Less than one whole piece left">—</span>' : `<input type="number" step="${piece ? 1 : 'any'}" min="0" max="${maxOf(b.remaining)}" data-take="${escapeHtml(b.batch)}" value="${shown(values[b.batch])}" placeholder="0" class="take-input">`}</td>
           </tr>`).join('')}</tbody></table>`
@@ -1282,7 +1346,8 @@
       .map(b => ({ ...b, remaining: roundQty(b.remaining - (taken[pickKey(srcCode, b)] || 0)) })).filter(b => b.remaining > 0.0001);
     const arrivals = incomingPool(srcCode)
       .map(x => ({ ...x, remaining: roundQty(x.remaining - (taken[pickKey(srcCode, x)] || 0)) })).filter(x => x.remaining > 0.0001);
-    const usable = lots.filter(b => !b.bbe || !date || b.bbe >= date);
+    const cutoff = lifeCutoff(date, draftCustomer());
+    const usable = lots.filter(b => !b.bbe || !cutoff || b.bbe >= cutoff);
     const inTime = arrivals.filter(x => !date || x.due < date);
     const late = arrivals.filter(x => date && x.due >= date);
     const sum = list => roundQty(list.reduce((s, x) => s + x.remaining, 0));
@@ -1300,7 +1365,7 @@
       ${piece && qty > 0.0001 ? `<div class="av-s">${escapeHtml(fmtQty(qty, 'kg'))}</div>` : ''}
       ${sub ? `<div class="av-s">${sub}</div>` : ''}</div>`;
     const pastBbe = roundQty(sum(lots) - sum(usable));
-    const shelfSub = pastBbe > 0.0001 ? `+ ${escapeHtml(fmtAmount(pastBbe, unit, piece))} past best-before by then` : 'ready to go';
+    const shelfSub = pastBbe > 0.0001 ? `+ ${escapeHtml(fmtAmount(pastBbe, unit, piece))} under ${minLifeDays(draftCustomer())} days left by then` : 'ready to go';
     const poSub = inTime.length ? inTime.map(x => `${escapeHtml(x.poId)} due ${escapeHtml(shortDay(x.due))}`).join(', ')
       : late.length ? `${escapeHtml(late[0].poId)} due ${escapeHtml(shortDay(late[0].due))}: too late` : '';
 
@@ -1335,7 +1400,7 @@
           <div class="lot-manual-b">
             <div class="lot-manual-h"><span class="lot-sub">Only if this customer needs a particular lot or delivery.</span>
               <button type="button" class="btn ghost sm" data-auto>Back to automatic</button></div>
-            ${lotTablesHtml({ code: srcCode, lots, arrivals, unit, piece, date })}
+            ${lotTablesHtml({ code: srcCode, lots, arrivals, unit, piece, date, minDays: minLifeDays(draftCustomer()) })}
           </div>
         </details>
       </div>
@@ -1493,7 +1558,7 @@
       });
       // Stock is allocated as the order is placed, so availability always
       // reflects every order not yet dispatched.
-      const alloc = autoAllocate(placed, deliveryDate);
+      const alloc = autoAllocate(placed, deliveryDate, {}, custOf(customer));
       const orderRow = [orderId, orderDate, customer, deliveryDate, alloc.short ? 'New' : 'Allocated', notes, placedBy];
       if (customerRef) { while (orderRow.length < refCol()) orderRow.push(''); orderRow[refCol()] = customerRef; }
       await sheetsAppend(cfg.spreadsheetId, 'Orders!A:Z', orderRow, token);
@@ -1502,7 +1567,11 @@
 
       dialogEl.close();
       await loadAll();
-      setStatus(alloc.short ? `Order ${orderId} created — ${alloc.short} line(s) short of stock: open it to replace them.` : `Order ${orderId} created and allocated.`, alloc.short ? 'error' : 'ok');
+      setStatus('');
+      // Show the order where it now sits: its delivery day on the board.
+      if (ordersView === 'board') { boardDay = deliveryDate; renderView(); }
+      showToast(alloc.short ? `${orderId} placed for ${dayShort(deliveryDate)} — ${plural(alloc.short, 'line')} short of stock: open it to fix` : `${orderId} placed for ${dayShort(deliveryDate)} and allocated`, alloc.short ? 'error' : 'ok');
+      document.querySelector(`.ocard[data-id="${CSS.escape(orderId)}"]`)?.classList.add('just-placed');
     } catch (err) {
       setDlgStatus('Error: ' + err.message, 'error');
     }
@@ -1571,7 +1640,7 @@
         const k = pickKey(a['PRODUCT CODE'], { batch: a['BATCH/LOT NUMBER'], poLineId: a['PO LINE ID'] });
         taken[k] = roundQty((taken[k] || 0) + (parseFloat(a['QTY ALLOCATED']) || 0));
       });
-      const alloc = autoAllocate(placed, deliveryDate, taken);
+      const alloc = autoAllocate(placed, deliveryDate, taken, custOf(customer));
       let allocBase = allocIdRows.length ? allocIdRows : [['ID']];
       const allocRows = alloc.rows.map(r => {
         const id = nextId(allocBase, 'ALO');
@@ -1647,6 +1716,7 @@
         <div class="alloc-bar">
           <span class="alloc-summary">${escapeHtml(allocSummary(lines))}</span>
           <button type="button" class="btn sm" id="ord_allocAllBtn"${canAllocateAll(lines) ? '' : ' disabled'} title="Allocate every line from the earliest best-before first, as far as stock allows">Allocate all</button>
+          ${sendShortPlan(lines).length ? '<button type="button" class="btn ghost sm" id="ord_sendShortBtn" title="Cut each short line down to what is on the shelf now (dropping lines with nothing), release what was waiting on purchase orders, and note it on the order">Send what we have</button>' : ''}
         </div>`}
         <table class="form${locked ? ' locked' : ''}" id="ord_viewLinesTable">
           <thead><tr><th>Product</th><th class="num">Ordered</th><th>Where it comes from</th><th>Status</th><th></th></tr></thead>
@@ -1673,6 +1743,7 @@
       if (e.target.closest('[data-delete-order]')) { handleDeleteOrder(order); return; }
       if (e.target.closest('[data-edit-order]')) { renderNewOrderForm(order); return; }
       if (e.target.closest('#ord_allocAllBtn')) { handleAllocateAll(order); return; }
+      if (e.target.closest('#ord_sendShortBtn')) { handleSendWhatWeHave(order); return; }
       const allocBtn = e.target.closest('[data-open-alloc]');
       if (allocBtn) { openAllocDialog(order, allocBtn.dataset.openAlloc); return; }
       const replaceBtn = e.target.closest('[data-open-replace]');
@@ -1709,6 +1780,11 @@
   const lineNeed = l => {
     const cuts = cutsForLine(l.ID), perUnit = stockSource(l['PRODUCT CODE'], l.UNIT).perUnit;
     if (!cuts.length) return roundQty((parseFloat(l['QTY ORDERED']) || 0) * perUnit);
+    const p = productOf(l['PRODUCT CODE']);
+    if (l.UNIT === 'kg' && isCatchWeight(p)) {
+      const src = { perUnit: parseFloat(p['Nominal weight (kg)']), catchWeight: true };
+      return roundQty(Math.max(0, linePieces(l, src).count - cuts.length) * src.perUnit + sumCutWeight(cuts));
+    }
     return roundQty(Math.max(0, linePieces(l, { perUnit }).count - cuts.length) * perUnit + sumCutWeight(cuts));
   };
   const allocatedFor = lineId => allocationsData.filter(a => a.obj['ORDER LINE ID'] === lineId)
@@ -1729,9 +1805,12 @@
   }
   const canAllocateAll = lines => lines.some(l => {
     const src = stockSource(l.obj['PRODUCT CODE']);
-    return outstandingFor(l.obj) > 0.0001 && (freeStock(src.code, currentOrderDate(l.obj)) > 0.0001 || incomingPool(src.code, currentOrderDate(l.obj)).length);
+    return outstandingFor(l.obj) > 0.0001 && (freeStock(src.code, lineCutoff(l.obj)) > 0.0001 || incomingPool(src.code, currentOrderDate(l.obj)).length);
   });
   const currentOrderDate = l => ordersData.find(r => r.obj.ID === l['ORDER ID'])?.obj['DELIVERY DATE'] || '';
+  const custOf = name => customers.find(c => c['Customer name (as in Xero)'] === name) || null;
+  // The best-before a line's lots need for its order: delivery + the customer's minimum.
+  const lineCutoff = l => lifeCutoff(currentOrderDate(l), custOf(ordersData.find(r => r.obj.ID === l['ORDER ID'])?.obj.CUSTOMER));
 
   function renderLineRow(line) {
     const l = line.obj;
@@ -1739,7 +1818,7 @@
     const ordered = parseFloat(l['QTY ORDERED']) || 0;
     const replaced = l.REPLACES ? `<div class="replaced-note">Replaces ${escapeHtml(productName(l.REPLACES))}</div>` : '';
     const cuts = cutsForLine(l.ID);
-    const weighed = cuts.length ? `<div class="incoming-note">Weighed ${cuts.length} of ${linePieces(l, { perUnit: 0 }).count} · ${escapeHtml(fmtQty(sumCutWeight(cuts), 'kg'))}</div>` : '';
+    const weighed = cuts.length ? `<div class="incoming-note">Weighed ${cuts.length} of ${linePieces(l, l.UNIT === 'kg' && isCatchWeight(productOf(code)) ? { perUnit: parseFloat(productOf(code)['Nominal weight (kg)']), catchWeight: true } : { perUnit: 0 }).count} · ${escapeHtml(fmtQty(sumCutWeight(cuts), 'kg'))}</div>` : '';
     const src = stockSource(code, l.UNIT);
     const unit = sourceUnit(src, l);
     const fromWheel = src.cut ? `<div class="incoming-note">Cut from ${escapeHtml(src.code)} · ${escapeHtml(fmtQty(lineNeed(l), 'kg'))}</div>` : '';
@@ -1757,8 +1836,8 @@
     }
     const allocated = allocatedFor(l.ID);
     const outstanding = outstandingFor(l);
-    const free = freeStock(src.code, currentOrderDate(l));
-    const expired = expiredStock(src.code, currentOrderDate(l));
+    const free = freeStock(src.code, lineCutoff(l));
+    const expired = expiredStock(src.code, lineCutoff(l));
     const incoming = incomingPool(src.code, currentOrderDate(l));
     const incomingFree = roundQty(incoming.reduce((s, x) => s + x.remaining, 0));
     const ready = outstanding <= 0.0001;
@@ -1770,7 +1849,7 @@
       poLineId: a.obj['PO LINE ID'] || '', code: a.obj['PRODUCT CODE'], batch: a.obj['BATCH/LOT NUMBER'], qty: parseFloat(a.obj['QTY ALLOCATED']) || 0
     }));
     const piece = src.cut ? 0 : fixedPiece(code, l.UNIT);
-    const stillNeeded = ready ? '' : `<div class="incoming-note${short ? ' neg' : ''}">${escapeHtml(fmtQty(free, unit))} free${incomingFree > 0 ? ` · +${escapeHtml(fmtQty(incomingFree, unit))} due` : ''}${expired > 0 ? ` · ${escapeHtml(fmtQty(expired, unit))} out of date` : ''}</div>`;
+    const stillNeeded = ready ? '' : `<div class="incoming-note${short ? ' neg' : ''}">${escapeHtml(fmtQty(free, unit))} free${incomingFree > 0 ? ` · +${escapeHtml(fmtQty(incomingFree, unit))} due` : ''}${expired > 0 ? ` · ${escapeHtml(fmtQty(expired, unit))} too short-dated` : ''}</div>`;
     const heldAllocs = allocationsData.filter(a => a.obj['ORDER LINE ID'] === l.ID && !a.obj['PO LINE ID'] && lotHold(a.obj['PRODUCT CODE'], a.obj['BATCH/LOT NUMBER']));
     const heldNote = heldAllocs.length ? `<div class="held-note">Lot on hold: ${[...new Set(heldAllocs.map(a => a.obj['BATCH/LOT NUMBER']))].map(escapeHtml).join(', ')} — ${ordersData.find(r => r.obj.ID === l['ORDER ID'])?.obj.STATUS === 'Dispatched' ? 'already sent: see the recall' : 'remove it under Lots and allocate another'}</div>` : '';
     const statusBadge = heldAllocs.length ? lotHoldTag(lotHold(heldAllocs[0].obj['PRODUCT CODE'], heldAllocs[0].obj['BATCH/LOT NUMBER'])) : ready ? (reservations.length ? '<span class="tag t-chill" title="Partly or fully held on stock still arriving">Reserved</span>' : '<span class="tag t-ok">Ready</span>')
@@ -1798,7 +1877,10 @@
   // (chosen in the New Order lot pop-up) are taken first; `taken` is stock
   // already claimed elsewhere, by pickKey. Returns { rows (for
   // appendAllocations), short: lines still not fully covered }.
-  function autoAllocate(lines, deliveryDate, taken = {}) {
+  // `customer` sets the shelf life a lot needs left on the delivery date
+  // (lifeCutoff() in js/util.js); lots under it are only taken by hand.
+  function autoAllocate(lines, deliveryDate, taken = {}, customer = null) {
+    const cutoff = lifeCutoff(deliveryDate, customer);
     const shelfPools = {}, poPools = {};
     const rows = [];
     let short = 0;
@@ -1811,7 +1893,7 @@
       const code = src.code;
       const allLots = shelfPools[code] = shelfPools[code] || computeAvailableBatches(code)
         .map(b => ({ ...b, remaining: roundQty(b.remaining - (taken[pickKey(code, b)] || 0)) }));
-      const shelf = allLots.filter(b => !b.bbe || !deliveryDate || b.bbe >= deliveryDate);
+      const shelf = allLots.filter(b => !b.bbe || !cutoff || b.bbe >= cutoff);
       const incoming = poPools[code] = poPools[code] || incomingPool(code, deliveryDate)
         .map(x => ({ ...x, remaining: roundQty(x.remaining - (taken[pickKey(code, x)] || 0)) }));
       let left = roundQty(l.inStockUnits ? l.qty : l.qty * src.perUnit);
@@ -1931,7 +2013,7 @@
   async function handleAllocateAll(order) {
     const lines = orderLinesData.filter(l => l.obj['ORDER ID'] === order.obj.ID);
     const { rows } = autoAllocate(lines.map(({ obj: l }) => ({ lineId: l.ID, code: l['PRODUCT CODE'], unit: l.UNIT, qty: outstandingFor(l), inStockUnits: true }))
-      .filter(l => l.qty > 0.0001), order.obj['DELIVERY DATE']);
+      .filter(l => l.qty > 0.0001), order.obj['DELIVERY DATE'], {}, custOf(order.obj.CUSTOMER));
     if (!rows.length) { setDlgStatus('Nothing more can be allocated from stock in hand or on its way.', 'error'); return; }
     const cfg = await ensureAuth(setDlgStatus);
     if (!cfg) return;
@@ -1970,7 +2052,7 @@
     const incoming = arrivals.filter(x => !date || x.due < date);
     // Prefilled the way placing the order would: shelf FEFO, then POs in time.
     const values = {};
-    autoAllocate([{ lineId: lineId, code: l['PRODUCT CODE'], unit: line.obj.UNIT, qty: outstanding, inStockUnits: true }], date).rows
+    autoAllocate([{ lineId: lineId, code: l['PRODUCT CODE'], unit: line.obj.UNIT, qty: outstanding, inStockUnits: true }], date, {}, custOf(order.obj.CUSTOMER)).rows
       .forEach(r => { const k = r.poLineId ? 'po|' + r.poLineId : r.batch; values[k] = roundQty((values[k] || 0) + r.qty); });
     const amt = q => fmtAmount(q, l.UNIT, piece);
     allocForm.innerHTML = `
@@ -1992,7 +2074,7 @@
             <td class="line-actions">${weighedLots.has(a.obj['BATCH/LOT NUMBER']) ? '<span class="muted" title="Undo the weight on the Cutting page to change this">Weighed</span>' : `<button type="button" class="btn ghost sm" data-remove-alloc="${escapeHtml(a.obj.ID)}">Remove</button>`}</td>
           </tr>`).join('')}</tbody></table>` : ''}
         ${outstanding > 0.0001 ? `<div class="sub-h">Allocate the rest · ${escapeHtml(amt(outstanding))} still needed</div>` : ''}
-        ${lotTablesHtml({ code, lots, arrivals, unit: l.UNIT, piece, date, values })}
+        ${lotTablesHtml({ code, lots, arrivals, unit: l.UNIT, piece, date, values, minDays: minLifeDays(custOf(order.obj.CUSTOMER)) })}
         <div id="allocStatus" class="mono" style="margin-top:10px; font-size:12.5px; color:var(--steel);"></div>
       </div>
       <div class="dlg-f">
@@ -2062,7 +2144,7 @@
     const current = productOf(code) || {};
     let chosen = null;
     const candidates = products.filter(p => (p.Active || 'Yes') !== 'No' && p['Product code'] !== code && !p['Cut from (code)'])
-      .map(p => ({ p, free: freeStock(p['Product code'], currentOrderDate(l)), same: (p['Group ID'] && p['Group ID'] === current['Group ID']) || p.Category === current.Category }));
+      .map(p => ({ p, free: freeStock(p['Product code'], currentOrderDate(l)), same: similarity(p, current) }));
     replaceForm.innerHTML = `
       <div class="dlg-h">
         <div>
@@ -2089,12 +2171,12 @@
       const term = searchNorm(replaceForm.querySelector('#rpl_search').value.trim());
       const list = candidates
         .filter(c => !term || searchMatch(c.p['Product name'], term) || searchMatch(c.p['Product code'], term))
-        .sort((a, b) => (b.free > 0) - (a.free > 0) || b.same - a.same || a.p['Product name'].localeCompare(b.p['Product name']))
+        .sort((a, b) => (b.same >= 1) - (a.same >= 1) || (b.free > 0) - (a.free > 0) || b.same - a.same || a.p['Product name'].localeCompare(b.p['Product name']))
         .slice(0, term ? 60 : 30);
       replaceForm.querySelector('#rpl_list').innerHTML = list.length ? list.map(c => `
         <button type="button" class="rpl-row${chosen === c.p['Product code'] ? ' on' : ''}" data-pick="${escapeHtml(c.p['Product code'])}">
           ${productThumb(c.p, 'xs')}
-          <span class="rpl-name">${escapeHtml(c.p['Product name'])}<span class="code"> ${escapeHtml(c.p['Product code'])}</span></span>
+          <span class="rpl-name">${escapeHtml(c.p['Product name'])}<span class="code"> ${escapeHtml(c.p['Product code'])}</span>${c.same >= 1 ? ' <span class="tag t-chill">Similar</span>' : ''}</span>
           <span class="rpl-free ${c.free > 0 ? '' : 'neg'}">${c.free > 0 ? escapeHtml(fmtQty(c.free, unitFor(c.p))) + ' free' : 'none free'}</span>
         </button>`).join('') : '<div class="muted" style="padding:10px 0; font-size:13px;">No products match.</div>';
     };
@@ -2108,7 +2190,13 @@
         const p = productOf(chosen);
         replaceForm.querySelector('#rpl_qtyRow').hidden = false;
         const qtyInput = replaceForm.querySelector('#rpl_qty');
-        if (!qtyInput.value) qtyInput.value = parseFloat(l['QTY ORDERED']) || '';
+        // Start from what's ordered, but no more than is free of the replacement.
+        const free = candidates.find(c => c.p['Product code'] === chosen)?.free || 0;
+        let want = parseFloat(l['QTY ORDERED']) || 0;
+        if (unitFor(p) === l.UNIT && free < want) want = unitFor(p) === 'pc' ? Math.floor(free + 1e-6) : roundQty(free);
+        qtyInput.value = want || '';
+        qtyInput.oninput = () => rplWarn(free, unitFor(p));
+        rplWarn(free, unitFor(p));
         replaceForm.querySelector('#rpl_unit').textContent = unitLabel(unitFor(p));
         const btn = replaceForm.querySelector('#rplSaveBtn');
         btn.disabled = false;
@@ -2120,6 +2208,29 @@
     };
     replaceDialog.showModal();
     replaceForm.querySelector('#rpl_search').focus();
+  }
+
+  function rplWarn(free, unit) {
+    const qty = parseFloat(replaceForm.querySelector('#rpl_qty').value) || 0;
+    const el = replaceForm.querySelector('#rplStatus');
+    el.style.color = 'var(--warn, #b26a00)';
+    el.textContent = qty > free + 0.0001 ? `Only ${fmtQty(free, unit)} free — the rest of this line will still be short.` : '';
+  }
+
+  // How alike two products are, for Replace: same product (Group ID) 3; same
+  // category and producer or supplier 2; same category and a shared word in
+  // the name 1 (these show as Similar); only the category 0.5; only a word 0.3.
+  function similarity(p, q) {
+    if (p['Group ID'] && p['Group ID'] === q['Group ID']) return 3;
+    const sameCat = !!p.Category && p.Category === q.Category;
+    const shared = f => p[f] && p[f] === q[f];
+    if (sameCat && (shared('Producer') || shared('Default supplier'))) return 2;
+    const STOP = new Set(['the', 'de', 'du', 'la', 'le', 'and', 'kg', 'g', 'whole', 'wheel', 'cheese', 'aop', 'pdo']);
+    const words = x => new Set(String(x['Product name'] || '').toLowerCase().split(/[^a-zà-ÿ]+/).filter(w => w.length > 2 && !STOP.has(w)));
+    const a = words(p), b = words(q);
+    const word = [...a].some(w => b.has(w));
+    if (word && sameCat) return 1;
+    return sameCat ? 0.5 : word ? 0.3 : 0;
   }
 
   async function saveReplacement(order, line, newCode) {
@@ -2146,7 +2257,7 @@
         { range: `OrderLines!${colLetter(replacesIdx + 1)}${line.rowNumber}`, values: [[l.REPLACES || l['PRODUCT CODE']]] }
       ], token);
       // Allocate the replacement from what's free, earliest best-before first.
-      const { rows } = autoAllocate([{ lineId: l.ID, code: newCode, qty }], order.obj['DELIVERY DATE']);
+      const { rows } = autoAllocate([{ lineId: l.ID, code: newCode, qty }], order.obj['DELIVERY DATE'], {}, custOf(order.obj.CUSTOMER));
       const src = stockSource(newCode, unit);
       if (rows.length) await appendAllocations(cfg, rows, { [l.ID]: roundQty(qty * (src.perUnit || 1)) });
       replaceDialog.close();
@@ -2250,6 +2361,63 @@
       const freed = [lineAllocs.length ? plural(lineAllocs.length, 'allocation') + ' freed' : '', lineCuts.length ? plural(lineCuts.length, 'weighed piece') + ' cleared' : ''].filter(Boolean).join(', ');
       showToast(`Line removed${freed ? ' · ' + freed : ''}`, 'ok',
         { undo: () => restoreRows([['OrderLines', [line]], ['Allocations', lineAllocs], ['Cuts', lineCuts]], order.obj.ID) });
+    } catch (err) {
+      setDlgStatus('Error: ' + err.message, 'error');
+    }
+  }
+
+  // "Send what we have": each line that's short, or partly waiting on a PO,
+  // comes down to what's allocated from shelf lots now. A line with nothing on
+  // the shelf goes; its PO reservations are released either way. Weighed
+  // lines are left alone. Returns [{ line, allocs (all), resv, newQty }].
+  function sendShortPlan(lines) {
+    return lines.map(line => {
+      const l = line.obj;
+      if (cutsForLine(l.ID).length) return null;
+      const allocs = allocationsData.filter(a => a.obj['ORDER LINE ID'] === l.ID);
+      const resv = allocs.filter(a => a.obj['PO LINE ID']);
+      const onShelf = allocs.filter(a => !a.obj['PO LINE ID']).reduce((s, a) => s + (parseFloat(a.obj['QTY ALLOCATED']) || 0), 0);
+      if (!resv.length && onShelf + 0.0001 >= lineNeed(l)) return null;
+      const perUnit = stockSource(l['PRODUCT CODE'], l.UNIT).perUnit || 1;
+      let newQty = roundQty(onShelf / perUnit);
+      if (l.UNIT === 'pc') newQty = Math.floor(newQty + 1e-6);
+      return { line, allocs, resv, newQty, was: parseFloat(l['QTY ORDERED']) || 0 };
+    }).filter(Boolean);
+  }
+
+  async function handleSendWhatWeHave(order) {
+    const lines = orderLinesData.filter(l => l.obj['ORDER ID'] === order.obj.ID);
+    const plan = sendShortPlan(lines);
+    if (!plan.length) return;
+    const cfg = await ensureAuth(setDlgStatus);
+    if (!cfg) return;
+    setDlgStatus('Cutting the order down to what’s here…');
+    const dropped = plan.filter(x => x.newQty <= 0);
+    const trimmed = plan.filter(x => x.newQty > 0);
+    const deadLines = dropped.map(x => x.line);
+    const deadAllocs = [...dropped.flatMap(x => x.allocs), ...trimmed.flatMap(x => x.resv)];
+    const notesCol = orderHeaders.indexOf('NOTES');
+    const oldNotes = order.obj.NOTES || '';
+    const noteLine = 'Sent short: ' + plan.map(x => `${productName(x.line.obj['PRODUCT CODE'])} ${x.newQty} of ${x.was}${x.line.obj.UNIT === 'kg' ? 'kg' : ''}`).join('; ');
+    try {
+      const values = trimmed.map(x => ({ range: `OrderLines!D${x.line.rowNumber}`, values: [[x.newQty]] }));
+      if (notesCol >= 0) values.push({ range: `Orders!${colLetter(notesCol + 1)}${order.rowNumber}`, values: [[[oldNotes, noteLine].filter(Boolean).join('\n')]] });
+      if (values.length) await sheetsBatchUpdateValues(cfg.spreadsheetId, values, token);
+      const requests = [];
+      if (deadLines.length) requests.push(...buildDeleteRowRequests(await ensureSheetId(cfg, 'OrderLines'), deadLines.map(l => l.rowNumber)));
+      if (deadAllocs.length) requests.push(...buildDeleteRowRequests(await ensureSheetId(cfg, 'Allocations'), deadAllocs.map(a => a.rowNumber)));
+      if (requests.length) await sheetsBatchUpdate(cfg.spreadsheetId, requests, token);
+      await refreshAfterAllocationChange(order.obj.ID);
+      showToast(`${plural(trimmed.length, 'line')} cut down${dropped.length ? `, ${plural(dropped.length, 'line')} dropped` : ''}`, 'ok', {
+        undo: async () => {
+          await loadAll(); // dropped lines shifted the rows below them
+          const rowOf = id => orderLinesData.find(r => r.obj.ID === id)?.rowNumber;
+          const back = trimmed.filter(x => rowOf(x.line.obj.ID)).map(x => ({ range: `OrderLines!D${rowOf(x.line.obj.ID)}`, values: [[x.was]] }));
+          if (notesCol >= 0) back.push({ range: `Orders!${colLetter(notesCol + 1)}${order.rowNumber}`, values: [[oldNotes]] });
+          if (back.length) await sheetsBatchUpdateValues(cfg.spreadsheetId, back, token);
+          await restoreRows([['OrderLines', deadLines], ['Allocations', deadAllocs]], order.obj.ID);
+        }
+      });
     } catch (err) {
       setDlgStatus('Error: ' + err.message, 'error');
     }

@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=61">
+<link rel="stylesheet" href="css/style.css?v=62">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -27,7 +27,7 @@
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
 <script src="js/shell.js?v=20"></script>
-<script src="js/util.js?v=3"></script>
+<script src="js/util.js?v=4"></script>
 <script src="js/drive.js?v=3"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/checklists.js?v=1"></script>
@@ -96,8 +96,8 @@
     if (!requireAuth()) return;
     setStatus('Loading...');
     try {
-      const [staff, items, runs, pos, orders] = await Promise.all(
-        ['Staff', 'ChecklistItems', 'ChecklistRuns', 'PurchaseOrders', 'Orders'].map(t => clLoadTab(sid(), t)));
+      const [staff, items, runs, pos, orders, hauliers] = await Promise.all(
+        ['Staff', 'ChecklistItems', 'ChecklistRuns', 'PurchaseOrders', 'Orders', 'TransportCompanies'].map(t => clLoadTab(sid(), t).catch(() => ({ exists: false, rows: [] }))));
       data = {
         staff: staff.rows.map(r => r.obj).filter(s => s.NAME && (s.ACTIVE || 'Yes') !== 'No'),
         items: items.rows.map(r => r.obj).filter(i => i.ITEM),
@@ -105,6 +105,7 @@
         runs: runs.rows.map(r => r.obj).filter(r => r.ID),
         pos: pos.rows.map(r => r.obj),
         orders: orders.rows.map(r => r.obj),
+        hauliers: hauliers.rows.map(r => r.obj).filter(h => h['Company name'] && (h.Active || 'Yes') !== 'No'),
         tabsOk: staff.exists && items.exists && runs.exists
       };
       setStatus('');
@@ -251,10 +252,21 @@
   // What the sheet already knows: the PO's supplier, the day's drops.
   function prefill(key, d, ref, answers) {
     const set = (re, v) => { const a = answers.find(x => re.test(x.item)); if (a && v !== '' && v != null) a.value = String(v); };
-    if (key === 'goods-in' && ref) set(/^supplier/i, data.pos.find(p => p.ID === ref)?.SUPPLIER);
+    const setNote = (re, v, note) => { const a = answers.find(x => re.test(x.item)); if (a) { a.value = v; a.note = note; } };
+    if (key === 'goods-in' && ref) {
+      const po = data.pos.find(p => p.ID === ref);
+      set(/^supplier/i, po?.SUPPLIER);
+      // The haulier that brings this supplier, when only one does.
+      const brings = data.hauliers.filter(h => po?.SUPPLIER && (h['Suppliers they bring'] || '').split(',').map(x => x.trim().toLowerCase()).includes(po.SUPPLIER.toLowerCase()));
+      if (brings.length === 1) set(/delivery partner/i, brings[0]['Company name']);
+      // Receiving the PO already recorded every lot and best-before.
+      if (po && po.STATUS === 'Delivered') setNote(/lot \/ batch/i, 'Yes', `Recorded at goods in against ${ref}`);
+    }
     if (key === 'goods-out') {
       const drops = new Set(data.orders.filter(o => clIso(o['DELIVERY DATE']) === d && o.STATUS !== 'Cancelled').map(o => o.CUSTOMER));
       if (drops.size) set(/number of drops/i, drops.size);
+      // Lots and best-befores print on every delivery note (Packing page).
+      if (drops.size) setNote(/lot \/ batch/i, 'Yes', 'On the delivery notes');
     }
   }
 
@@ -273,7 +285,8 @@
       } else if (a.type === 'temp') {
         ctl = `<div class="cl-temp"><input type="text" inputmode="decimal" data-i="${i}" data-f="value" value="${esc(a.value)}" placeholder="0.0"><span>°C</span>${a.max !== '' && !isNaN(a.max) ? `<small>max ${a.max}°C</small>` : ''}</div>`;
       } else {
-        ctl = `<input type="${a.type === 'number' ? 'number' : 'text'}" class="cl-text" ${a.type === 'number' ? 'inputmode="numeric"' : ''} data-i="${i}" data-f="value" value="${esc(a.value)}">`;
+        const hauler = /delivery partner/i.test(a.item) && data.hauliers.length;
+        ctl = `<input type="${a.type === 'number' ? 'number' : 'text'}" class="cl-text" ${a.type === 'number' ? 'inputmode="numeric"' : ''}${hauler ? ' list="clHauliers" placeholder="Pick or type"' : ''} data-i="${i}" data-f="value" value="${esc(a.value)}">`;
       }
       const why = flag ? (a.type === 'temp' ? `Over ${a.max}°C — tell the manager and note what you did.` : 'Not done — say why.') : '';
       return `<div class="cl-card${flag ? ' flag' : ''}${answered(a) && !flag ? ' done' : ''}" id="clc${i}">
@@ -290,11 +303,12 @@
       <h2 style="margin-bottom:2px;">${esc(list.title)}</h2>
       <p class="muted" style="margin:0 0 6px;">${esc(fmtDay(fill.date))}${fill.ref ? ` · <span class="code">${esc(fill.ref)}</span>` : ''}</p>
       <p class="cl-intro">${esc(list.intro)}</p>
+      <label class="cl-notes cl-who">Filled in by${nameControl()}</label>
+      <datalist id="clHauliers">${data.hauliers.map(h => `<option value="${esc(h['Company name'])}">`).join('')}</datalist>
       ${fill.run && fill.run.STATUS === 'Sent back' ? `<div class="note"><b>Sent back by ${esc(fill.run['REVIEWED BY'])}:</b> ${esc(fill.run['MANAGER NOTE'] || 'no note')}</div>` : ''}
       ${!answers.length ? `<div class="note">No checks for this list${list.key === 'cleaning' ? ` on ${esc(clWeekday(fill.date))}s` : ''} — add them on <a href="checklist-setup.html" style="color:inherit;text-decoration:underline;">Staff &amp; items</a>.</div>` : ''}
       <div class="cl-cards">${answers.map(card).join('')}</div>
       <label class="cl-notes">Anything else?<textarea id="clNotes" rows="2">${esc(fill.notes)}</textarea></label>
-      <label class="cl-notes">Filled in by${nameControl()}</label>
       <div class="cl-submit">
         <span class="muted" id="clLeft">${left ? `${left} to go` : 'All done'}</span>
         <button type="button" class="btn" id="clSubmit"${answers.length ? '' : ' disabled'}>${fill.run ? 'Resubmit' : 'Submit'} for approval</button>
@@ -332,7 +346,7 @@
   async function submitFill() {
     const nameEl = document.getElementById('clName');
     const name = (nameEl ? nameEl.value : '').trim();
-    if (!name) { nameEl?.scrollIntoView({ behavior: 'smooth', block: 'center' }); nameEl?.focus(); setStatus('Choose who filled it in first.', 'error'); showToast('Choose who filled it in first.', 'error'); return; }
+    if (!name) { nameEl?.scrollIntoView({ behavior: 'smooth', block: 'center' }); nameEl?.focus(); showToast('Choose who filled it in first.', 'error'); return; }
     const missing = fill.answers.findIndex(a => a.required && !answered(a));
     if (missing >= 0) return nudge(missing, 'Answer this one first.');
     const bad = fill.answers.findIndex(a => a.type === 'temp' && answered(a) && isNaN(parseFloat(a.value)));
@@ -374,7 +388,7 @@
     const el = document.getElementById(`clc${i}`);
     el.classList.add('nudge');
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setStatus(msg, 'error');
+    setStatus('');
     showToast(msg, 'error');
     setTimeout(() => el.classList.remove('nudge'), 1600);
   }
@@ -387,6 +401,9 @@
     const list = checklistByKey(run.CHECKLIST) || { name: run.CHECKLIST, title: run.CHECKLIST, intro: '' };
     const answers = parseRunAnswers(run);
     const mgr = manager();
+    // The Google login being a manager's isn't enough on a shared floor phone:
+    // once a name has been picked on this device, it has to be that manager's.
+    const canApprove = mgr && (!myName() || myName() === mgr.NAME);
     const shown = a => a.type === 'tick' ? (a.value === 'Yes' ? '✓ Done' : a.value === 'No' ? '✗ Not done' : '—') : a.type === 'temp' && a.value !== '' ? `${a.value}°C` : (a.value || '—');
     out.innerHTML = `
       <div class="cl-head"><button type="button" class="btn ghost sm" id="clBack">‹ Checklists</button>${statusTag(run)}</div>
@@ -400,7 +417,8 @@
       ${run['MANAGER NOTE'] ? `<div class="note"><b>Manager:</b> ${esc(run['MANAGER NOTE'])}</div>` : ''}
       ${run['PDF URL'] ? `<p><a class="btn ghost sm" href="${esc(run['PDF URL'])}" target="_blank" rel="noopener">Open the PDF</a></p>` : ''}
       ${run.STATUS === 'Submitted' && ownList(run, mgr) ? `<p class="muted">You filled this in, so another manager approves it.</p>` : ''}
-      ${run.STATUS === 'Submitted' && mgr && !ownList(run, mgr) ? `
+      ${run.STATUS === 'Submitted' && mgr && !canApprove ? `<p class="muted">Waiting for a manager. This phone is set to ${esc(myName())} — ${esc(mgr.NAME)} approves by picking their own name on the Checklists page first.</p>` : ''}
+      ${run.STATUS === 'Submitted' && canApprove && !ownList(run, mgr) ? `
         <div class="panel"><div class="panel-b">
           <label class="cl-notes" style="margin:0 0 12px;">Note (needed to send back)<textarea id="clMgrNote" rows="2"></textarea></label>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
