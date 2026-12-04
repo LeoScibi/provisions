@@ -85,7 +85,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=16"></script>
+<script src="js/shell.js?v=17"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/pricing.js?v=8"></script>
@@ -93,7 +93,9 @@
 <script src="js/drive.js?v=3"></script>
 <script src="js/searchable-select.js?v=2"></script>
 <script src="js/stock-calc.js?v=5"></script>
-<script src="js/crud-page.js?v=23"></script>
+<script src="js/lot-holds.js?v=1"></script>
+<script src="js/stock-lots.js?v=1"></script>
+<script src="js/crud-page.js?v=24"></script>
 <script src="js/snippet.js?v=1"></script>
 <script>
   function requireAuth() {
@@ -146,23 +148,45 @@
   }
 
   // On-hand stock per product code (js/stock-calc.js), filled in once
-  // Deliveries + Allocations have loaded; null until then.
+  // Deliveries + Allocations have loaded; null until then. The lots behind it
+  // (js/stock-lots.js) feed each record's Stock tab.
   let stockByCode = null;
+  let openStockTab = null; // re-renders an open record's Stock tab after a reload
 
   async function loadStock() {
-    const cfg = getStoredConfig();
-    const toObjects = ([head = [], ...rows]) => rows.map(r => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ''])));
     try {
-      const [deliveries, allocations] = await Promise.all([
-        sheetsGet(cfg.spreadsheetId, 'Deliveries!A:Z'),
-        sheetsGet(cfg.spreadsheetId, 'Allocations!A:Z')
-      ]);
-      stockByCode = computeStockByProduct(toObjects(deliveries), toObjects(allocations));
+      const lots = await loadStockLots(getStoredConfig().spreadsheetId);
+      stockByCode = computeStockByProduct(lots.deliveries, lots.allocations);
     } catch (err) {
-      stockByCode = {};
+      stockByCode = stockByCode || {};
       showToast(`Couldn't load stock levels: ${err.message}`, 'error');
     }
   }
+
+  // After a discount or a stock adjustment: reload the lots, then redraw the
+  // cards and whichever Stock tab is open.
+  stockLotsChanged = async () => {
+    await loadStock();
+    skusTable?.then(p => p.rerender());
+    groupsTable?.then(g => g.rerender());
+    openStockTab?.();
+  };
+
+  // A Stock tab: the lots of these stock codes (a portion's stock sits on
+  // its wheel's lots, so a SKU's tab includes the wheel it's cut from).
+  function renderStockTab(container, codes) {
+    openStockTab = () => { if (container.isConnected) renderStockTab(container, codes); else openStockTab = null; };
+    const skus = skuIndex.all.filter(p => codes.includes(p['Product code']));
+    renderStockLots(container, { codes, products: skus, loading: stockByCode === null });
+  }
+  const groupStockCodes = pick => groupSkus(pick).map(p => p['Product code']);
+  const skuStockCodes = pick => [pick('Product code'), pick('Cut from (code)')].filter(Boolean);
+
+  // Products with any lot in stock that's short-dated / on offer — for the
+  // filterable stat tiles (and Today's "short-dated" alert link).
+  const anyLot = (codes, test) => stockLots.batches.some(b => codes.includes(b.code) && lotInStock(b) && test(b));
+  const isShortDated = codes => stockByCode !== null && anyLot(codes, lotShortDated);
+  const isOnOffer = codes => stockByCode !== null && anyLot(codes, b => !!lotDiscount(b.code, b.batch));
 
   // ok / low (under the product's Reorder threshold) / out, or null while loading.
   function stockLevel(pick) {
@@ -323,11 +347,14 @@
           const cats = new Set(rows.map(r => pick(r)('Category')).filter(Boolean));
           const isShort = (pick) => { const m = mainSku(pick); return !!m && ['low', 'out'].includes(stockLevel(skuPick(m))?.state); };
           const short = stockByCode ? rows.filter(r => isShort(pick(r))).length : null;
+          const dated = (pick) => isShortDated(groupStockCodes(pick)), offer = (pick) => isOnOffer(groupStockCodes(pick));
+          const count = test => stockByCode ? String(rows.filter(r => test(pick(r))).length) : '…';
           return [
-            { l: 'Products', n: String(rows.length), u: `${skuCount} SKUs` },
+            { l: 'Products', n: String(rows.length), u: `${skuCount} SKUs · ${cats.size} categories` },
             { l: 'Low or out of stock', n: short === null ? '…' : String(short), u: 'products', tone: short ? 'crit' : undefined, key: 'short', filter: isShort },
-            { l: 'Needs attention', n: String(needsAttn), u: 'products', tone: needsAttn > 0 ? 'warn' : undefined, key: 'attention', filter: (pick) => groupBadges(pick).length > 0 },
-            { l: 'Categories', n: String(cats.size), u: 'in use' }
+            { l: 'Short-dated', n: count(dated), u: `≤${STOCK_LOTS_SHORT_DAYS} days to BBE`, tone: count(dated) > 0 ? 'warn' : undefined, key: 'dated', filter: dated },
+            { l: 'On offer', n: count(offer), u: 'lot discounts', key: 'offer', filter: offer },
+            { l: 'Needs attention', n: String(needsAttn), u: 'products', tone: needsAttn > 0 ? 'warn' : undefined, key: 'attention', filter: (pick) => groupBadges(pick).length > 0 }
           ];
         },
         kicker: (pick) => [pick('Category'), pick('ID')].filter(Boolean).join(' · '),
@@ -335,7 +362,10 @@
         emptyTitle: 'No products yet',
         emptySub: 'Use "Group SKUs into products" to build them from your SKUs, or add one.'
       },
-      detailSection: { label: 'SKUs', first: true, render: (container, pick) => renderGroupSkus(container, pick) },
+      detailSection: [
+        { label: 'Stock', first: true, render: (container, pick) => renderStockTab(container, groupStockCodes(pick)) },
+        { label: 'SKUs', first: true, render: (container, pick) => renderGroupSkus(container, pick) }
+      ],
       // Every product's photo, so SKU cards and thumbnails show it too.
       onLoad: (rows, get) => {
         registerProductGroups(rows.map(r => ({ ID: get(r.values, 'ID'), 'Photo URL': get(r.values, 'Photo URL') })));
@@ -665,6 +695,7 @@
       // Feeds the product cards (their SKUs, stock and photos) — and so
       // re-runs after every SKU save.
       onLoad: (rows, get, openEdit) => { skuOpenEdit = openEdit; indexSkus(rows, get); },
+      detailSection: { label: 'Stock', render: (container, pick) => renderStockTab(container, skuStockCodes(pick)) },
       inlineEdit: true,
       catalogue: {
         layout: 'cards',
@@ -690,15 +721,14 @@
           const gps = rows.map(r => gpInfo(pick(r)).value).filter(v => v !== null);
           const avgGp = gps.length ? gps.reduce((a, b) => a + b, 0) / gps.length : null;
           const needsAttn = rows.filter(r => rowBadges(pick(r)).length > 0).length;
-          const cats = new Set(rows.map(r => pick(r)('Category')).filter(Boolean));
           const isShort = (pick) => ['low', 'out'].includes(stockLevel(pick)?.state);
           const short = stockByCode ? rows.filter(r => isShort(pick(r))).length : null;
           return [
             { l: 'Active', n: String(active), u: `of ${rows.length}` },
             { l: 'Low or out of stock', n: short === null ? '…' : String(short), u: 'products', tone: short ? 'crit' : undefined, key: 'short', filter: isShort },
             { l: 'Average GP', n: avgGp === null ? '—' : `${avgGp.toFixed(1)}%`, u: 'at list' },
-            { l: 'Needs attention', n: String(needsAttn), u: 'records', tone: needsAttn > 0 ? 'warn' : undefined, key: 'attention', filter: (pick) => rowBadges(pick).length > 0 },
-            { l: 'Categories', n: String(cats.size), u: 'in use' }
+            { l: 'Short-dated', n: stockByCode ? String(rows.filter(r => isShortDated([pick(r)('Product code')])).length) : '…', u: `≤${STOCK_LOTS_SHORT_DAYS} days to BBE`, key: 'dated', filter: (pick) => isShortDated([pick('Product code')]) },
+            { l: 'Needs attention', n: String(needsAttn), u: 'records', tone: needsAttn > 0 ? 'warn' : undefined, key: 'attention', filter: (pick) => rowBadges(pick).length > 0 }
           ];
         },
         kicker: (pick) => [pick('Category'), pick('Product code')].filter(Boolean).join(' · '),
@@ -713,7 +743,10 @@
     skusTable = products;
     groupsTable = initGroupsTable();
 
-    loadStock().then(() => { products.then(p => p.rerender()); groupsTable.then(g => g.rerender()); });
+    loadStock().then(() => { products.then(p => p.rerender()); groupsTable.then(g => g.rerender()); openStockTab?.(); });
+    // ?filter=short|dated|offer (Today's alert chips) turns on that stat tile.
+    const startFilter = new URLSearchParams(location.search).get('filter');
+    if (startFilter) { setView('products'); groupsTable.then(g => g.filterStat(startFilter)); }
     loadPrices(getStoredConfig().spreadsheetId).then(rows => { priceRows = rows; openGroupSkus?.(); });
 
     document.getElementById('addProductBtn').addEventListener('click', () => groupsTable.then(g => g.openAdd()));

@@ -59,7 +59,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=16"></script>
+<script src="js/shell.js?v=17"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/cuts.js?v=1"></script>
@@ -313,8 +313,8 @@
       chip(overdue, `${plural(overdue, 'order')} from earlier days not dispatched`, 'orders.html', 'crit'),
       chip(gi.late.length, `${plural(gi.late.length, 'PO')} late`, 'purchase-orders.html', 'crit'),
       chip(short, `${plural(short, 'order')} short of stock`, 'orders.html', 'crit'),
-      chip(stock.shortDated, `${plural(stock.shortDated, 'lot')} short-dated`, 'stock.html', 'yell'),
-      chip(stock.low, `${plural(stock.low, 'product')} low`, 'stock.html', 'plain'),
+      chip(stock.shortDated, `${plural(stock.shortDated, 'lot')} short-dated`, 'products.html?filter=dated', 'yell'),
+      chip(stock.low, `${plural(stock.low, 'product')} low`, 'products.html?filter=short', 'plain'),
       chip(cl.sentBack.length, `${plural(cl.sentBack.length, 'checklist')} sent back`, 'checklists.html', 'crit'),
       chip(cl.waiting.length, `${plural(cl.waiting.length, 'checklist')} to approve`, 'checklists.html', 'yell'),
       ...clDue(cl).map(key => chip(1, `${checklistByKey(key).name} checks not done`, `checklists.html?list=${key}`, 'yell'))

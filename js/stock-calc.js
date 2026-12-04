@@ -1,7 +1,7 @@
 // On-hand stock per product, from the Deliveries and Allocations tabs: each
 // delivered batch's received qty minus what's been allocated against it,
-// counting only batches with something left — the same calc as stock.html's
-// "On hand by product". Takes header-keyed row objects for both tabs.
+// counting only batches with something left — the same lots computeBatches()
+// in js/stock-lots.js lists on a product's Stock tab. Takes header-keyed row objects for both tabs.
 //
 // Returns { [productCode]: { onHand, unit, batches, nearestBbe } }, where
 // nearestBbe is the earliest best-before among batches still in stock.
@@ -71,7 +71,7 @@ function computeStockPosition({ deliveries, allocations, orders, orderLines, pur
     const k = `${a['PRODUCT CODE']}\u0001${a['BATCH/LOT NUMBER']}`;
     if (k in heldLeft) heldLeft[k] -= qty;
     const p = get(a['PRODUCT CODE']);
-    // Waste and manual removals (see stock.html) have gone, like a dispatched order.
+    // Waste and manual removals (Adjust stock, js/stock-lots.js) have gone, like a dispatched order.
     if (a['ORDER LINE ID'] === 'ADJUSTMENT' || statusByOrder[orderByLine[a['ORDER LINE ID']]] === 'Dispatched') p.inStock -= qty;
     else p.allocated += qty;
   });

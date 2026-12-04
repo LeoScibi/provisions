@@ -130,7 +130,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=16"></script>
+<script src="js/shell.js?v=17"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script>
@@ -420,7 +420,7 @@
   // the Order/PO pickers, future takes) believes is on hand — not just
   // records what was counted. A surplus becomes a new Deliveries batch; a
   // shortfall is removed FEFO from existing batches via Allocations, using
-  // the same 'ADJUSTMENT' ORDER LINE ID marker as stock.html's manual
+  // the same 'ADJUSTMENT' ORDER LINE ID marker as js/stock-lots.js's manual
   // adjustments (so it never shows up on any real order's allocation panel).
   async function applyStockTakeCorrections(cfg) {
     const variances = lines

@@ -130,7 +130,7 @@ models, sheet schemas, or conventions between the two.
   when weighing moved an order across a threshold.
 - **LotDiscounts** — a % off one lot (product code + lot, like LotHolds; for
   cut cheese the wheel's code, so portions cut from it share it). Set and
-  ended from the Offer column of Stock's By batch table. `lotDiscount(code,
+  ended from the Offer column of a product's Stock tab (`js/stock-lots.js`). `lotDiscount(code,
   lot, date)` in `js/pricing.js`: covers orders delivered from the day it was
   made until `ENDED AT`; never other lots or later deliveries. It **stacks**:
   lot % first, then the order/customer % (`stackDiscounts()`: 20 then 5 →
@@ -156,9 +156,17 @@ models, sheet schemas, or conventions between the two.
   is the shared version (Products' cards use it); `computeStockPosition()`
   next to it splits that into in stock / allocated (to orders not yet
   dispatched) / free, plus what's arriving on open POs, for the order and
-  PO product pickers; stock.html, index.html,
-  purchase-orders.html and orders.html still carry their own copies of the
-  same maths.
+  PO product pickers; index.html, purchase-orders.html and orders.html still
+  carry their own copies of the same maths. **Products is the stock page**
+  (there's no separate Stock page; `stock.html` only redirects): each
+  product's record opens on a **Stock** tab (a SKU's record has one too) —
+  `js/stock-lots.js`: its lots (`computeBatches()`, a portion's stock being
+  its wheel's lots), lot holds, put a lot on offer / end it, and **Adjust
+  stock** (add = a Deliveries row with no supplier, remove = an `ADJUSTMENT`
+  Allocations row; only on SKUs not cut from anything). Products' stat tiles
+  filter by low / short-dated (≤21 days, as Today) / on offer, and
+  `products.html?filter=short|dated|offer` opens filtered (Today's alerts).
+  `initCrudTable`'s `detailSection` takes an array for several extra tabs.
 - **SupplierProducts** — which suppliers sell which products (one row per
   supplier + product, with that supplier's own product code and cost), so a
   product can come from several suppliers. A product's `Default supplier`
@@ -244,7 +252,7 @@ models, sheet schemas, or conventions between the two.
   in `orders.html` counts weighed pieces at their actual weight, so a cut
   under nominal isn't "short". An order moves Allocated/Picked → Cut when its
   last piece is weighed. Removing a line or order also deletes its Cuts.
-  `trace.html?lot=…` (linked from Stock's By batch table) shows a lot's
+  `trace.html?lot=…` (linked from a product's Stock tab) shows a lot's
   delivery, customers, piece weights and waste.
 - **Recalls / lot holds** (`recall.html`, `js/lot-holds.js`): find lots by
   product (a portion or SKU widens to its wheel, portions and Group ID
@@ -317,13 +325,13 @@ index.html          Today: sign-in, then the next delivery run step by step
                     after it, goods in, an alerts strip; big warehouse buttons
                     on a phone
 setup.html            Auto-creates required tabs + headers — run first on a new sheet
-products.html           Products (one card each: SKUs, Xero code, prices) / SKUs views
+products.html           Products (one card each: stock & lots, offers, SKUs, Xero
+                        code, prices) / SKUs views — also the stock page
 prices.html             Special prices by price list or customer; order discounts
 suppliers.html            Supplier list
 customers.html              Customer list
 transport.html               Hauliers bringing goods in, with contacts
 purchase-orders.html           Place/receive supplier orders
-stock.html                       Stock view; put a lot on offer (Offer column)
 stock-take.html                    Physical count vs. system quantity
 receiving.html                       Check a delivery in, line by line (phone-first)
 orders.html                          Pipeline board (a column per status, one delivery

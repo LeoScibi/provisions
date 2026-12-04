@@ -91,7 +91,9 @@
 //     emptyTitle: 'Nothing in the catalogue yet',
 //     emptySub: 'Add your first product to get started.'
 //   }
-//   detailSection: {         // optional: an extra tab in the record dialog,
+//   detailSection: {         // optional: an extra tab in the record dialog
+//                            // (or an array of them, for several tabs —
+//                            // the first `first` one opens the record),
 //     label: 'Products',     // shown only for an existing record (not in
 //     first: true,           // Add mode) — e.g. suppliers.html lists the
 //     render: (container, pick, rowValues) => { ... }
@@ -108,7 +110,7 @@
 // }
 //
 // The returned handle (a promise) offers openAdd(prefill?), openEdit(rowNumber),
-// reload() and rerender().
+// reload(), rerender() and filterStat(key).
 //
 // onLoad's third argument, openEdit(rowNumber), opens that row's add/edit
 // dialog — e.g. a linked page can deep-link in via a `?open=<ID>` query
@@ -184,7 +186,10 @@ function initNoteTips() {
 
 async function initCrudTable(config) {
   initNoteTips();
-  const { mount, title, tab, headers, autoId, fields, inlineEdit, subtitle, groupBy, catalogue, onLoad, detailSection } = config;
+  const { mount, title, tab, headers, autoId, fields, inlineEdit, subtitle, groupBy, catalogue, onLoad } = config;
+  // Extra record-dialog tabs: one detailSection or an array of them.
+  const extras = [].concat(config.detailSection || []).map((x, i) => ({ ...x, key: `__extra${i}` }));
+  const openExtra = extras.find(x => x.first);
   // Optional category-style grouping: rows are bucketed by this header's
   // value and each bucket gets a `tr.group` heading row. Display-only —
   // it never touches the sheet's row order. Suppressed while a column
@@ -438,18 +443,17 @@ async function initCrudTable(config) {
       if (!sectionFields.has(sec)) { sectionFields.set(sec, []); sectionOrder.push(sec); }
       sectionFields.get(sec).push(f);
     });
-    const hasTabs = sectionOrder.length > 1 || !!detailSection;
-    const EXTRA = '__extra';
-    const extraTab = detailSection ? `<button type="button" class="cat-tab" data-dlg-tab="${EXTRA}">${escapeHtml(detailSection.label)}</button>` : '';
-    const extraPanel = detailSection ? `<div class="dlg-tab-panel dlg-extra" data-dlg-panel="${EXTRA}" id="${tab}_dlgExtra" style="display:none;"></div>` : '';
+    const hasTabs = sectionOrder.length > 1 || extras.length > 0;
+    const extraTab = x => `<button type="button" class="cat-tab" data-dlg-tab="${x.key}" data-extra-tab>${escapeHtml(x.label)}</button>`;
+    const extraPanel = extras.map(x => `<div class="dlg-tab-panel dlg-extra" data-dlg-panel="${x.key}" id="${tab}_dlg${x.key}" style="display:none;"></div>`).join('');
 
     const fieldHtml = (f) => f.type === 'hidden' ? `<input type="hidden" id="${fid(f)}">` : `<div class="col field"><label>${escapeHtml(f.label)}${f.required ? ' *' : ''}${f.type === 'file' ? ` <a href="#" class="file-field-view" id="${fid(f)}_view" target="_blank" rel="noopener">Open ↗</a>` : ''}</label>${fieldInputHtml(f)}</div>`;
     const rowClass = `row${catalogue ? ' grid3' : ''}`;
     const bodyHtml = hasTabs ? `
       <div class="cat-tabs dlg-tabs" id="${tab}_dlgTabs">
-        ${detailSection?.first ? extraTab : ''}
+        ${extras.filter(x => x.first).map(extraTab).join('')}
         ${sectionOrder.map((sec, i) => `<button type="button" class="cat-tab${i === 0 ? ' active' : ''}" data-dlg-tab="${escapeHtml(sec || '')}">${escapeHtml(sec || 'Details')}</button>`).join('')}
-        ${detailSection && !detailSection.first ? extraTab : ''}
+        ${extras.filter(x => !x.first).map(extraTab).join('')}
       </div>
       ${sectionOrder.map((sec, i) => `<div class="${rowClass} dlg-tab-panel" data-dlg-panel="${escapeHtml(sec || '')}" style="${i === 0 ? '' : 'display:none;'}">${sectionFields.get(sec).map(fieldHtml).join('')}</div>`).join('')}
       ${extraPanel}
@@ -1090,10 +1094,9 @@ async function initCrudTable(config) {
       if (el) { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); }
     });
     applyPrefill();
-    const extraEl = root.querySelector(`#${tab}_dlgExtra`);
-    if (extraEl) {
-      extraEl.innerHTML = '';
-      form.querySelector('[data-dlg-tab="__extra"]').hidden = true;
+    if (extras.length) {
+      extras.forEach(x => { root.querySelector(`#${tab}_dlg${x.key}`).innerHTML = ''; });
+      form.querySelectorAll('[data-extra-tab]').forEach(b => { b.hidden = true; });
       // A record with only the extra tab plus plain fields doesn't need a tab bar to add one.
       form.querySelector('.dlg-tabs').hidden = form.querySelectorAll('.dlg-tabs .cat-tab:not([hidden])').length < 2;
       showDlgTab();
@@ -1123,12 +1126,11 @@ async function initCrudTable(config) {
     // The natural key (e.g. Products.CODE) can't be changed once other tabs
     // may already reference it by that value.
     if (!autoId) form.querySelector(`#${fid(fields[0])}`).disabled = true;
-    const extraEl = root.querySelector(`#${tab}_dlgExtra`);
-    if (extraEl) {
-      form.querySelector('[data-dlg-tab="__extra"]').hidden = false;
+    if (extras.length) {
+      form.querySelectorAll('[data-extra-tab]').forEach(b => { b.hidden = false; });
       form.querySelector('.dlg-tabs').hidden = false;
-      showDlgTab(detailSection.first ? '__extra' : undefined);
-      detailSection.render(extraEl, (key) => get(rowValues, key), rowValues);
+      showDlgTab(openExtra ? openExtra.key : undefined);
+      extras.forEach(x => x.render(root.querySelector(`#${tab}_dlg${x.key}`), (key) => get(rowValues, key), rowValues));
     }
     dialogEl.showModal();
     guard.arm();
@@ -1197,6 +1199,9 @@ async function initCrudTable(config) {
     openAdd: openAddDialog,
     openEdit: handleEdit,
     reload: loadRows,
-    rerender: () => { if (catalogue) renderCatalogueToolbar(); applyViewAndRender(); }
+    rerender: () => { if (catalogue) renderCatalogueToolbar(); applyViewAndRender(); },
+    // Turns on a filterable stat tile by its key (catalogue mode), e.g. from
+    // a ?filter= link; null clears it.
+    filterStat: (key) => { activeStatKey = key || null; if (catalogue) renderCatalogueToolbar(); applyViewAndRender(); }
   };
 }

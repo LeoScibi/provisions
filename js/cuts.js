@@ -4,7 +4,7 @@
 // Stock on hand is still "received minus Allocations" everywhere, so these
 // write through to Allocations rather than adding a second thing to subtract:
 // - weighing a piece changes its line's allocation from nominal to actual kilos;
-// - waste adds an Allocations row with the 'ADJUSTMENT' line id, as stock.html's
+// - waste adds an Allocations row with the 'ADJUSTMENT' line id, as js/stock-lots.js's
 //   manual removals do.
 // A record and its stock change go in one spreadsheets.batchUpdate, which
 // Google applies all or nothing, so they can't come apart if a save fails.
