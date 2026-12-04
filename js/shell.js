@@ -42,7 +42,8 @@
       ['prices.html', 'Prices & discounts', '<path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8.5" cy="8.5" r="1.6"/>'],
       ['stock-take.html', 'Stock takes', '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 3.5h6a1 1 0 0 1 1 1V6H8V4.5a1 1 0 0 1 1-1z"/><path d="M8.5 12.5l2 2 4-4.5"/>'],
       ['recall.html', 'Recalls', '<path d="M12 3l9 16H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/>'],
-      ['trace.html', 'Lot trace', '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>', 'hidden']
+      ['trace.html', 'Lot trace', '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>', 'hidden'],
+      ['cleanup.html', 'Tidy up', '<path d="M4 20h16"/><path d="M14 4l-6 10"/><path d="M6 14h6l-1 6H7z"/>', 'hidden']
     ] },
     { label: 'Buying', pages: [
       ['purchase-orders.html', 'Purchase orders', '<path d="M12 3v10"/><path d="M8 9l4 4 4-4"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>'],
@@ -99,6 +100,7 @@
         <div class="menu">
           <div class="menu-who"><strong data-name></strong><span data-email></span></div>
           <a class="menu-item" target="_blank" rel="noopener" href="https://docs.google.com/spreadsheets/d/${esc(getStoredConfig().spreadsheetId)}/edit">Open the spreadsheet</a>
+          <a class="menu-item${page === 'cleanup.html' ? ' active' : ''}" href="cleanup.html">Tidy up old records</a>
           <a class="menu-item${page === 'setup.html' ? ' active' : ''}" href="setup.html">Setup</a>
           <button type="button" class="menu-item" data-signout>Sign out</button>
         </div>

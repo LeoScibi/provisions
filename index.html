@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=58">
+<link rel="stylesheet" href="css/style.css?v=60">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -34,8 +34,8 @@
       <div class="kicker" id="todayKicker"></div>
       <h2>Today</h2>
     </div>
-    <div class="alerts" id="alerts"></div>
   </div>
+  <div class="alerts" id="alerts"></div>
 
   <div class="mono js-status" style="margin:-8px 0 16px; font-size:12.5px; color:var(--steel);"></div>
 
@@ -59,13 +59,14 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=18"></script>
+<script src="js/shell.js?v=19"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/cuts.js?v=2"></script>
 <script src="js/lot-holds.js?v=1"></script>
 <script src="js/checklists.js?v=1"></script>
 <script src="js/lists-data.js?v=8"></script>
+<script src="js/cleanup.js?v=1"></script>
 <script>
   const signInBtn = document.getElementById('signInBtn');
   let tokenClient = null;
@@ -280,26 +281,14 @@
       : `<p class="muted" style="margin:4px 0 0;">Nothing due in the next week.${gi.later ? ` ${plural(gi.later, 'purchase order')} due later.` : ''}</p>`;
   }
 
-  // Short-dated lots and products under their reorder threshold, from stock
-  // on hand (Deliveries minus Allocations, as on the Stock page).
+  // Short-dated lots and products under their reorder threshold, from the
+  // free stock on each lot (shelfLots() in js/cleanup.js).
   function stockAlerts() {
-    const lots = {};
-    data.deliveries.forEach(d => {
-      const k = `${d['PRODUCT CODE']} ${d['BATCH/LOT NUMBER']}`;
-      if (!lots[k]) lots[k] = { code: d['PRODUCT CODE'], lot: d['BATCH/LOT NUMBER'], bbe: d['BEST BEFORE DATE'], left: 0 };
-      lots[k].left += parseFloat(d['QTY RECEIVED']) || 0;
-      if (d['BEST BEFORE DATE'] && (!lots[k].bbe || d['BEST BEFORE DATE'] < lots[k].bbe)) lots[k].bbe = d['BEST BEFORE DATE'];
-    });
-    data.allocs.forEach(a => {
-      const k = `${a['PRODUCT CODE']} ${a['BATCH/LOT NUMBER']}`;
-      if (lots[k] && !a['PO LINE ID']) lots[k].left -= parseFloat(a['QTY ALLOCATED']) || 0;
-    });
-    const inStock = Object.values(lots).filter(l => l.left > 0.0001);
-    const held = inStock.filter(l => lotHold(l.code, l.lot)).length;
+    const inStock = shelfLots();
     const onHand = {};
     inStock.forEach(l => { onHand[l.code] = (onHand[l.code] || 0) + l.left; });
     return {
-      held,
+      held: inStock.filter(l => lotHold(l.code, l.lot)).length,
       shortDated: inStock.filter(l => l.bbe && daysUntil(l.bbe) >= 0 && daysUntil(l.bbe) <= ALERT_SHORT_DAYS).length,
       expired: inStock.filter(l => l.bbe && daysUntil(l.bbe) < 0).length,
       low: data.products.filter(p => {
@@ -309,23 +298,69 @@
     };
   }
 
-  function renderAlerts(gi, stock, overdue, short, onHeld, cl) {
+  // Alerts grouped by who acts on them, so each person reads a short list:
+  // the warehouse (today's floor), buying (stock coming and going) and the
+  // manager (holds, approvals, tidying up). Old records (js/cleanup.js) are
+  // one "Tidy up" alert rather than a chip each. Which group shows is
+  // remembered on this device.
+  const ALERT_VIEW_KEY = 'provisions_alertView';
+  const ALERT_GROUPS = [['warehouse', 'Warehouse'], ['buying', 'Buying'], ['manager', 'Manager']];
+  // Until someone picks, a phone on the warehouse buttons starts on Warehouse.
+  const PHONE_TILES = () => window.matchMedia('(max-width:640px)').matches && !document.body.classList.contains('office-view');
+  let alertView = '';
+  try { alertView = localStorage.getItem(ALERT_VIEW_KEY) || ''; } catch (e) {}
+  let alertGroups = null;
+
+  function buildAlerts(a) {
     const chip = (n, text, href, kind) => n ? `<a class="alert-chip ${kind}" href="${href}"><i></i>${escapeHtml(text)}</a>` : '';
-    const html = [
-      chip(onHeld, `${plural(onHeld, 'order')} on a lot on hold`, 'recall.html', 'crit'),
-      chip(stock.held, `${plural(stock.held, 'lot')} on hold`, 'recall.html', 'crit'),
-      chip(overdue, `${plural(overdue, 'order')} from earlier days not dispatched`, `orders.html${overdueDay ? '?day=' + overdueDay : ''}`, 'crit'),
-      chip(gi.late.length, `${plural(gi.late.length, 'PO')} late`, 'purchase-orders.html', 'crit'),
-      chip(short, `${plural(short, 'order')} short of stock`, 'orders.html', 'crit'),
-      chip(stock.expired, `${plural(stock.expired, 'lot')} out of date on the shelf`, 'products.html?filter=expired', 'crit'),
-      chip(stock.shortDated, `${plural(stock.shortDated, 'lot')} short-dated`, 'products.html?filter=dated', 'yell'),
-      chip(stock.low, `${plural(stock.low, 'product')} low`, 'products.html?filter=short', 'plain'),
-      chip(cl.sentBack.length, `${plural(cl.sentBack.length, 'checklist')} sent back`, 'checklists.html', 'crit'),
-      chip(cl.waiting.length, `${plural(cl.waiting.length, 'checklist')} to approve`, 'checklists.html', 'yell'),
-      ...clDue(cl).map(key => chip(1, `${checklistByKey(key).name} checks not done`, `checklists.html?list=${key}`, 'yell'))
-    ].join('');
-    document.getElementById('alerts').innerHTML = html || '<span class="alert-chip ok"><i></i>No stock alerts</span>';
+    const { gi, stock, overdue, short, onHeld, cl, old } = a;
+    return {
+      warehouse: [
+        chip(overdue, `${plural(overdue, 'order')} from this week's earlier days not dispatched`, `orders.html${overdueDay ? '?day=' + overdueDay : ''}`, 'crit'),
+        chip(stock.expired, `${plural(stock.expired, 'lot')} out of date on the shelf`, 'cleanup.html#lots', 'crit'),
+        chip(onHeld, `${plural(onHeld, 'order')} on a lot on hold`, 'recall.html', 'crit'),
+        chip(cl.sentBack.length, `${plural(cl.sentBack.length, 'checklist')} sent back`, 'checklists.html', 'crit'),
+        ...clDue(cl).map(key => chip(1, `${checklistByKey(key).name} checks not done`, `checklists.html?list=${key}`, 'yell')),
+        chip(stock.shortDated, `${plural(stock.shortDated, 'lot')} short-dated`, 'products.html?filter=dated', 'yell')
+      ],
+      buying: [
+        chip(short, `${plural(short, 'order')} short of stock`, 'orders.html', 'crit'),
+        chip(gi.late.length, `${plural(gi.late.length, 'PO')} late`, 'purchase-orders.html', 'crit'),
+        chip(stock.low, `${plural(stock.low, 'product')} low`, 'products.html?filter=short', 'plain')
+      ],
+      manager: [
+        chip(stock.held, `${plural(stock.held, 'lot')} on hold`, 'recall.html', 'crit'),
+        chip(cl.waiting.length, `${plural(cl.waiting.length, 'checklist')} to approve`, 'checklists.html', 'yell'),
+        chip(old, `Tidy up · ${plural(old, 'old record')}`, 'cleanup.html', 'plain')
+      ]
+    };
   }
+
+  function renderAlerts(a) {
+    if (a) alertGroups = buildAlerts(a);
+    if (!alertGroups) return;
+    const view = alertView || (PHONE_TILES() ? 'warehouse' : 'all');
+    const counts = Object.fromEntries(ALERT_GROUPS.map(([k]) => [k, alertGroups[k].filter(Boolean).length]));
+    const total = Object.values(counts).reduce((s, n) => s + n, 0);
+    const box = document.getElementById('alerts');
+    if (!total) { box.innerHTML = '<span class="alert-chip ok"><i></i>No alerts</span>'; return; }
+    const seg = [['all', 'All', total], ...ALERT_GROUPS.map(([k, label]) => [k, label, counts[k]])]
+      .map(([k, label, n]) => `<button type="button" class="seg-btn${view === k ? ' on' : ''}" data-view="${k}">${label}${n ? ` <b>${n}</b>` : ''}</button>`).join('');
+    const groups = ALERT_GROUPS.filter(([k]) => view === 'all' || view === k).map(([k, label]) => {
+      const chips = alertGroups[k].filter(Boolean);
+      if (!chips.length) return view === k ? `<div class="alert-row"><span class="alert-who">${label}</span><span class="alert-chip ok"><i></i>Nothing for you</span></div>` : '';
+      return `<div class="alert-row"><span class="alert-who">${label}</span><div class="alert-chips">${chips.join('')}</div></div>`;
+    }).join('');
+    box.innerHTML = `<div class="seg alert-seg" role="group" aria-label="Whose alerts">${seg}</div>${groups}`;
+  }
+
+  document.getElementById('alerts').addEventListener('click', e => {
+    const b = e.target.closest('[data-view]');
+    if (!b) return;
+    alertView = b.dataset.view;
+    try { localStorage.setItem(ALERT_VIEW_KEY, alertView); } catch (err) {}
+    renderAlerts();
+  });
 
   // Today's daily checklists worth nagging about: Opening and Cleaning all
   // day, Closing from 3pm.
@@ -368,20 +403,25 @@
     setStatus('');
     try {
       const clP = loadChecklistSummary(cfg.spreadsheetId).catch(() => CL_EMPTY);
+      const takesP = sheetsGet(cfg.spreadsheetId, 'StockTakes!A:Z').then(toObjects).catch(() => []);
       data = await loadListsData(cfg.spreadsheetId, token);
       const cl = await clP;
+      const old = oldRecords(await takesP);
       const { first, second } = pickRuns();
       const run = first ? runOf(first) : null;
       const gi = goodsIn();
       const today = todayIso();
       const undispatched = data.orders.filter(o => statusOf(o) !== 'Dispatched');
-      const overdueOrders = undispatched.filter(o => o['DELIVERY DATE'] && o['DELIVERY DATE'] < today);
+      // Days earlier this week are the warehouse's; older ones are for tidying up.
+      const overdueOrders = undispatched.filter(o => o['DELIVERY DATE'] && o['DELIVERY DATE'] < today && cleanupDaysAgo(o['DELIVERY DATE']) <= OLD_ORDER_DAYS);
       const overdue = overdueOrders.length;
       // Earliest day still open: the alert and the run card link to its pipeline.
       overdueDay = overdueOrders.map(o => o['DELIVERY DATE']).sort()[0] || '';
       const short = undispatched.filter(o => packLines(o).some(l => l.short)).length;
       const onHeld = undispatched.filter(o => packLines(o).some(l => l.held)).length;
-      renderAlerts(gi, stockAlerts(), overdue, short, onHeld, cl);
+      // Long-overdue POs are counted under Tidy up, not as late.
+      const giRecent = { ...gi, late: gi.late.filter(po => !old.pos.includes(po)) };
+      renderAlerts({ gi: giRecent, stock: stockAlerts(), overdue, short, onHeld, cl, old: old.orders.length + old.pos.length + old.takes.length });
       renderRunToday(run);
       renderRunNext(second ? runOf(second) : null);
       renderGoodsIn(gi);
@@ -399,6 +439,7 @@
     if (!e.target.closest('#officeViewBtn, #taskViewBtn')) return;
     const on = document.body.classList.toggle('office-view');
     try { localStorage.setItem(OFFICE_KEY, on ? '1' : '0'); } catch (err) {}
+    renderAlerts();
     window.scrollTo(0, 0);
   });
 

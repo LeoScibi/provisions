@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Provisions — Tidy up</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css?v=60">
+<link rel="icon" type="image/png" href="img/favicon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="img/icon-192.png">
+<meta name="theme-color" content="#2C3A57">
+</head>
+<body>
+<header class="topbar no-print" id="topbar"></header>
+<main>
+  <h2>Tidy up</h2>
+  <p class="muted" style="margin:-6px 0 18px; max-width:720px;">Old records nobody closed. They clutter Today and throw out the stock figures. Tick what to close, or open one to deal with it by hand.</p>
+  <div id="signedOutNotice" class="note" style="display:none;">
+    Not signed in — go to <a href="index.html" style="color:inherit; text-decoration:underline;">Today</a> to sign in. Your session will carry over here.
+  </div>
+  <div id="cleanCard" style="display:none;">
+    <div id="cleanOut"></div>
+    <div id="status" class="mono" style="margin-top:10px; font-size:12.5px; color:var(--steel);"></div>
+  </div>
+</main>
+<script src="js/config.js?v=5"></script>
+<script src="js/sheets.js?v=6"></script>
+<script src="js/shell.js?v=19"></script>
+<script src="js/util.js?v=3"></script>
+<script src="js/product-ui.js?v=5"></script>
+<script src="js/cuts.js?v=2"></script>
+<script src="js/lot-holds.js?v=1"></script>
+<script src="js/lists-data.js?v=8"></script>
+<script src="js/receive.js?v=2"></script>
+<script src="js/cleanup.js?v=1"></script>
+<script>
+  // Four lists from oldRecords() (js/cleanup.js), each with tick boxes and one
+  // bulk action:
+  //   Orders from past days  → Mark dispatched (they went out; nobody closed them)
+  //   Out-of-date lots       → Write off (an ADJUSTMENT Allocations row for what's left)
+  //   Overdue POs            → Cancel (cancelPurchaseOrder: releases reservations)
+  //   Stock takes left open  → Abandon (STATUS Abandoned; nothing is corrected)
+  // Anything that needs a closer look opens in place (js/shell.js).
+  // `data` is lists-data.js's.
+  let stockTakeRows = [];
+  let recs = null;
+
+  function setStatus(msg, kind) {
+    const el = document.getElementById('status');
+    el.textContent = msg;
+    el.style.color = kind === 'error' ? 'var(--crit)' : kind === 'ok' ? 'var(--ok)' : 'var(--steel)';
+  }
+  function requireAuth() {
+    const cfg = getStoredConfig();
+    const ok = !!(tryResumeSession() && cfg.spreadsheetId);
+    document.getElementById('signedOutNotice').style.display = ok ? 'none' : 'block';
+    document.getElementById('cleanCard').style.display = ok ? 'block' : 'none';
+    return ok;
+  }
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
+  const ago = iso => { const n = cleanupDaysAgo(iso); return n === 1 ? 'yesterday' : `${n} days ago`; };
+  const poDue = po => po['EXPECTED END DATE'] || po['EXPECTED START DATE'] || '';
+
+  async function loadAll() {
+    if (!requireAuth()) return;
+    const cfg = getStoredConfig();
+    setStatus('Loading…');
+    try {
+      const takesP = sheetsGet(cfg.spreadsheetId, 'StockTakes!A:Z').catch(() => []);
+      data = await loadListsData(cfg.spreadsheetId);
+      const st = await takesP;
+      stockTakeRows = toObjects(st).map((t, i) => ({ ...t, rowNumber: i + 2 }));
+      stockTakeRows.headers = st[0] || [];
+      recs = oldRecords(stockTakeRows);
+      render();
+      setStatus('');
+    } catch (err) {
+      setStatus('Error loading: ' + err.message, 'error');
+    }
+  }
+
+  function section(key, title, sub, items, head, row, action, danger) {
+    if (!items.length) return `
+      <section class="panel clean-sec clean-done" id="${key}">
+        <div class="panel-h"><h3>${title}</h3><span class="tag t-ok">All clear</span></div>
+      </section>`;
+    return `
+      <section class="panel clean-sec" id="${key}" data-key="${key}">
+        <div class="panel-h">
+          <h3>${title} <span class="muted">· ${items.length}</span></h3>
+          <span class="muted clean-sub">${sub}</span>
+          <button type="button" class="btn sm${danger ? ' danger' : ''} clean-act" data-act="${key}" disabled>${action}</button>
+        </div>
+        <div class="clean-scroll"><table class="clean-tbl">
+          <thead><tr><th class="ck"><input type="checkbox" class="ck-all" aria-label="Select all"></th>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+          <tbody>${items.map((it, i) => `<tr><td class="ck"><input type="checkbox" class="ck-one" data-i="${i}" aria-label="Select"></td>${row(it)}</tr>`).join('')}</tbody>
+        </table></div>
+      </section>`;
+  }
+
+  function render() {
+    const name = code => { const p = data.productByCode[code]; return p ? p['Product name'] : code; };
+    const lineCount = id => data.lines.filter(l => l['ORDER ID'] === id).length;
+    const poLineCount = id => data.poLines.filter(l => l['PO ID'] === id).length;
+    const shortNote = o => packLines(o).some(l => l.short) ? ' <span class="tag t-crit">short</span>' : '';
+    const total = oldRecordCount(recs);
+    document.getElementById('cleanOut').innerHTML = `
+      ${total ? '' : '<div class="note ok-note" style="margin-bottom:18px;">Nothing old left to close. Today’s alerts are all current.</div>'}
+      ${section('orders', 'Orders from past days not dispatched',
+        `Delivery date over ${OLD_ORDER_DAYS} days ago. If one never went out, open it and delete it.`,
+        recs.orders, ['Order', 'Customer', 'Delivered', 'Status', 'Lines'],
+        o => `<td><a class="code" href="orders.html?open=${encodeURIComponent(o.ID)}">${escapeHtml(o.ID)}</a></td>
+              <td>${escapeHtml(o.CUSTOMER || '')}</td>
+              <td>${escapeHtml(fmtDateShort(o['DELIVERY DATE']))} <span class="muted">· ${escapeHtml(ago(o['DELIVERY DATE']))}</span></td>
+              <td>${escapeHtml(o.STATUS || 'New')}${shortNote(o)}</td>
+              <td class="num">${lineCount(o.ID)}</td>`,
+        'Mark dispatched')}
+      ${section('lots', 'Out-of-date lots still on the shelf',
+        'Past best-before with stock no order has taken. Writing off takes what’s left off stock.',
+        recs.lots, ['Product', 'Lot', 'Best before', 'Left'],
+        l => `<td>${productCell(data.productByCode[l.code], `${escapeHtml(name(l.code))} <span class="code muted">${escapeHtml(l.code)}</span>`)}</td>
+              <td><a class="code" href="trace.html?lot=${encodeURIComponent(l.lot)}">${escapeHtml(l.lot)}</a>${lotHold(l.code, l.lot) ? ' <span class="tag t-crit">on hold</span>' : ''}</td>
+              <td>${escapeHtml(fmtDateShort(l.bbe))} <span class="muted">· ${escapeHtml(ago(l.bbe))}</span></td>
+              <td class="num">${escapeHtml(qtyUnit(l.left, l.unit))}</td>`,
+        'Write off', true)}
+      ${section('pos', 'Purchase orders long overdue',
+        `Due over ${OLD_PO_DAYS} days ago and never received. If it did arrive, receive it instead; cancelling frees anything reserved on it.`,
+        recs.pos, ['PO', 'Supplier', 'Due', 'Lines', ''],
+        po => `<td><a class="code" href="purchase-orders.html?open=${encodeURIComponent(po.ID)}">${escapeHtml(po.ID)}</a></td>
+               <td>${escapeHtml(po.SUPPLIER || '')}</td>
+               <td>${escapeHtml(fmtDateShort(poDue(po)))} <span class="muted">· ${escapeHtml(ago(poDue(po)))}</span></td>
+               <td class="num">${poLineCount(po.ID)}</td>
+               <td><a class="btn ghost sm" href="receiving.html">Receive</a></td>`,
+        'Cancel POs', true)}
+      ${section('takes', 'Stock takes left open',
+        `Started over ${OLD_TAKE_DAYS} days ago. Abandoning closes it without changing any stock; start a fresh one when you’re ready.`,
+        recs.takes, ['Stock take', 'Started', 'Notes'],
+        t => `<td class="code">${escapeHtml(t.ID)}</td>
+              <td>${escapeHtml(fmtDateShort(t['DATE STARTED']))} <span class="muted">· ${escapeHtml(ago(t['DATE STARTED']))}</span></td>
+              <td class="muted">${escapeHtml(t.NOTES || '')}</td>`,
+        'Abandon')}`;
+  }
+
+  function picked(sec) {
+    return [...sec.querySelectorAll('.ck-one:checked')].map(c => recs[sec.dataset.key][+c.dataset.i]);
+  }
+  function syncButton(sec) {
+    const n = sec.querySelectorAll('.ck-one:checked').length;
+    const all = sec.querySelectorAll('.ck-one').length;
+    const btn = sec.querySelector('.clean-act');
+    btn.disabled = !n;
+    btn.textContent = btn.textContent.replace(/ \(\d+\)$/, '') + (n ? ` (${n})` : '');
+    const box = sec.querySelector('.ck-all');
+    box.checked = n === all;
+    box.indeterminate = n > 0 && n < all;
+  }
+
+  document.getElementById('cleanOut').addEventListener('change', e => {
+    const sec = e.target.closest('.clean-sec');
+    if (!sec) return;
+    if (e.target.classList.contains('ck-all')) sec.querySelectorAll('.ck-one').forEach(c => { c.checked = e.target.checked; });
+    syncButton(sec);
+  });
+
+  document.getElementById('cleanOut').addEventListener('click', async e => {
+    const btn = e.target.closest('.clean-act');
+    if (!btn) return;
+    const sec = btn.closest('.clean-sec');
+    const items = picked(sec);
+    if (!items.length) return;
+    const key = sec.dataset.key;
+    const sid = getStoredConfig().spreadsheetId;
+    const ask = {
+      orders: `Mark ${plural(items.length, 'order')} dispatched? Their stock comes off the shelf.`,
+      lots: `Write off ${plural(items.length, 'lot')}? What's left of each comes off stock. This can't be undone here (add stock back on the product if needed).`,
+      pos: `Cancel ${plural(items.length, 'purchase order')}? Orders reserved on them go back to needing stock.`,
+      takes: `Abandon ${plural(items.length, 'stock take')}? No stock is changed.`
+    }[key];
+    if (!confirm(ask)) return;
+    btn.disabled = true;
+    setStatus('Saving…');
+    try {
+      let msg = '';
+      if (key === 'orders') {
+        const n = await setOrderStatuses(sid, items, () => 'Dispatched');
+        msg = `${plural(n, 'order')} marked dispatched`;
+      } else if (key === 'lots') {
+        const existing = await sheetsGet(sid, 'Allocations!A:A');
+        let base = existing.length ? existing : [['ID']];
+        const today = isoDate(new Date());
+        const rows = items.map(l => {
+          const id = nextId(base, 'ALO');
+          base = base.concat([[id]]);
+          return [id, 'ADJUSTMENT', l.code, l.lot, l.left, today, `Written off: out of date (best before ${l.bbe})`];
+        });
+        await sheetsAppendRows(sid, 'Allocations!A:G', rows);
+        msg = `${plural(rows.length, 'lot')} written off`;
+      } else if (key === 'pos') {
+        const released = new Set();
+        for (const po of items) {
+          const r = await cancelPurchaseOrder(sid, po.ID);
+          (r.short || []).forEach(id => released.add(id));
+        }
+        msg = `${plural(items.length, 'PO')} cancelled` + (released.size ? ` · ${plural(released.size, 'order')} need stock again` : '');
+      } else if (key === 'takes') {
+        const col = stockTakeRows.headers.indexOf('STATUS');
+        await sheetsBatchUpdateValues(sid, items.map(t => ({ range: `StockTakes!${colLetter(col + 1)}${t.rowNumber}`, values: [['Abandoned']] })));
+        msg = `${plural(items.length, 'stock take')} abandoned`;
+      }
+      showToast(msg);
+      await loadAll();
+    } catch (err) {
+      setStatus('Error: ' + err.message, 'error');
+      btn.disabled = false;
+    }
+  });
+
+  window.addEventListener('load', loadAll);
+  window.onRecordDialogClosed = loadAll;
+</script>
+</body>
+</html>

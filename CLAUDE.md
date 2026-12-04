@@ -85,6 +85,17 @@ models, sheet schemas, or conventions between the two.
   Out of London, then London by delivery date and DROP ORDER, then no zone;
   drop numbers count within one delivery date's run.
 
+- **Today's alerts and Tidy up:** Today's alerts are grouped by who acts on
+  them — Warehouse, Buying, Manager — with an All / group switch remembered
+  per device (a phone on the warehouse buttons starts on Warehouse). Old
+  records don't get a chip each: `oldRecords()` in `js/cleanup.js` (orders
+  undispatched over 7 days after delivery, lots past best-before with free
+  stock, POs over 14 days overdue, stock takes open over 14 days) is one
+  "Tidy up" alert linking `cleanup.html`, which closes them in bulk: Mark
+  dispatched, Write off (an `ADJUSTMENT` Allocations row for what's left),
+  Cancel (`cancelPurchaseOrder()`), Abandon (StockTakes STATUS `Abandoned`).
+  `shelfLots()` there is the free stock per lot both pages use.
+
 - **Installable:** `manifest.webmanifest` plus the `img/icon-*.png` icons, linked
   from every page's head (add those three lines to any new page). There's no
   service worker, so the installed app still needs signal to open a page.
@@ -373,6 +384,8 @@ checklist-setup.html                 Staff (who, managers' emails) and checklist
 trace.html                           One lot: delivery, customers, weights, waste
 recall.html                          Recalls: find affected lots, hold them, contact
                                      list, mock-drill timing and printable report
+cleanup.html                         Tidy up: close old orders, write off out-of-date
+                                     lots, cancel long-overdue POs, abandon old stock takes
 lists.html                             Packing: slips (each day's truck order, box
                                        counts), delivery notes, box labels,
                                        weekly Xero invoice export

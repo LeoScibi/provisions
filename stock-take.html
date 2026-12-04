@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=58">
+<link rel="stylesheet" href="css/style.css?v=60">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon-192.png">
@@ -130,7 +130,7 @@
 
 <script src="js/config.js?v=5"></script>
 <script src="js/sheets.js?v=6"></script>
-<script src="js/shell.js?v=18"></script>
+<script src="js/shell.js?v=19"></script>
 <script src="js/util.js?v=3"></script>
 <script src="js/product-ui.js?v=5"></script>
 <script src="js/stock-calc.js?v=5"></script>
@@ -313,7 +313,7 @@
       <div class="panel-h" style="border:none; background:none; padding:16px 0 8px;"><h3 style="text-transform:none; letter-spacing:normal; font-size:15px; color:var(--ink); font-weight:600;">Past stock takes</h3></div>
       <div class="panel"><div class="scroll" style="overflow-x:auto;">
         <table><thead><tr><th>ID</th><th>Date started</th><th>Status</th><th>Notes</th></tr></thead>
-        <tbody>${sorted.map(r => `<tr data-id="${escapeHtml(r.obj.ID)}" style="cursor:pointer;" title="Click to view details"><td class="code">${escapeHtml(r.obj.ID)}</td><td>${escapeHtml(fmtDateShort(r.obj['DATE STARTED']))}</td><td><span class="tag t-ok">${escapeHtml(r.obj.STATUS)}</span></td><td class="muted">${escapeHtml(r.obj.NOTES)}</td></tr>`).join('')}</tbody></table>
+        <tbody>${sorted.map(r => `<tr data-id="${escapeHtml(r.obj.ID)}" style="cursor:pointer;" title="Click to view details"><td class="code">${escapeHtml(r.obj.ID)}</td><td>${escapeHtml(fmtDateShort(r.obj['DATE STARTED']))}</td><td><span class="tag ${r.obj.STATUS === 'Abandoned' ? 't-chill' : 't-ok'}">${escapeHtml(r.obj.STATUS)}</span></td><td class="muted">${escapeHtml(r.obj.NOTES)}</td></tr>`).join('')}</tbody></table>
       </div></div>
     `;
   }
